@@ -22,7 +22,13 @@ interface CompanionExplainRequest {
   apiKey?: string;
 }
 
-type BackgroundRequest = CloudDraftRequest | CompanionExplainRequest;
+interface OpenOrFocusTabRequest {
+  type: 'LEGALEASE_OPEN_OR_FOCUS_TAB';
+  url: string;
+  resumeCompanion?: boolean;
+}
+
+type BackgroundRequest = CloudDraftRequest | CompanionExplainRequest | OpenOrFocusTabRequest;
 
 function callGemini(
   apiKey: string,
@@ -70,7 +76,59 @@ function callGemini(
 
 chrome.runtime.onMessage.addListener((rawMessage: unknown, _sender, sendResponse) => {
   const message = rawMessage as Partial<BackgroundRequest> | null;
-  if (!message || (message.type !== 'LEGALEASE_CLOUD_DRAFT' && message.type !== 'LEGALEASE_COMPANION_EXPLAIN')) {
+  if (!message) {
+    return false;
+  }
+
+  if (message.type === 'LEGALEASE_OPEN_OR_FOCUS_TAB') {
+    const targetUrl = typeof message.url === 'string' ? message.url.trim() : '';
+    if (!targetUrl) {
+      sendResponse({ ok: false, error: 'Missing URL.' });
+      return false;
+    }
+    const normalize = (u: string) => u.split('#')[0].replace(/\/$/, '');
+    const targetNorm = normalize(targetUrl);
+    const chromeAny = chrome as unknown as {
+      tabs: {
+        query: (q: Record<string, unknown>, cb: (tabs: Array<{ id?: number; windowId?: number; url?: string }>) => void) => void;
+        update: (id: number, props: Record<string, unknown>) => Promise<unknown>;
+        create: (props: Record<string, unknown>) => Promise<unknown>;
+        sendMessage: (id: number, msg: unknown) => Promise<unknown>;
+      };
+      windows?: {
+        update: (id: number, props: Record<string, unknown>) => Promise<unknown>;
+      };
+    };
+    chromeAny.tabs.query({}, (tabs) => {
+      const existing = tabs.find(
+        (t) => t.url && (t.url === targetUrl || normalize(t.url) === targetNorm),
+      );
+      if (existing && typeof existing.id === 'number') {
+        if (typeof existing.windowId === 'number') {
+          chromeAny.windows?.update(existing.windowId, { focused: true }).catch(() => {});
+        }
+        chromeAny.tabs.update(existing.id, { active: true }).then(() => {
+          if (message.resumeCompanion && typeof existing.id === 'number') {
+            chromeAny.tabs
+              .sendMessage(existing.id, { type: 'LEGALEASE_RESUME_COMPANION_JUMP' })
+              .catch(() => {});
+          }
+          sendResponse({ ok: true, focused: true });
+        }).catch(() => {
+          sendResponse({ ok: false, error: 'Failed to focus tab.' });
+        });
+      } else {
+        chromeAny.tabs.create({ url: targetUrl }).then(() => {
+          sendResponse({ ok: true, created: true });
+        }).catch(() => {
+          sendResponse({ ok: false, error: 'Failed to create tab.' });
+        });
+      }
+    });
+    return true;
+  }
+
+  if (message.type !== 'LEGALEASE_CLOUD_DRAFT' && message.type !== 'LEGALEASE_COMPANION_EXPLAIN') {
     return false;
   }
 

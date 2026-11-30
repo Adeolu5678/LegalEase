@@ -137,4 +137,48 @@ describe('redlineDiff', () => {
       'Notice for Project Helios shall be sent to legal@acme.com. Vendor liability is capped at 12 months of fees.'
     );
   });
+
+  it('localizes 5 accepted edits in a 274k-char (107-page) document without giant del/ins fallback', () => {
+    const lineCount = 3500;
+    const origLines: string[] = [];
+    for (let i = 0; i < lineCount; i += 1) {
+      origLines.push(
+        `Section ${i + 1}. Standard commercial clause text with sufficient length to simulate a dense 107-page agreement.`
+      );
+    }
+    const original = origLines.join('\n');
+    expect(original.length).toBeGreaterThan(274_000);
+
+    const editIndices = [100, 800, 1700, 2600, 3400];
+    const revLines = [...origLines];
+    for (const idx of editIndices) {
+      revLines[idx] = `Section ${idx + 1}. Revised commercial clause text with negotiated cap and mutual indemnity.`;
+    }
+    const revised = revLines.join('\n');
+
+    const segments = computeWordDiff(original, revised);
+    const deletes = segments.filter((s) => s.kind === 'delete');
+    const inserts = segments.filter((s) => s.kind === 'insert');
+
+    expect(deletes.length).toBe(10);
+    expect(inserts.length).toBe(10);
+    for (const d of deletes) {
+      expect(d.text.length).toBeLessThan(200);
+    }
+    for (const ins of inserts) {
+      expect(ins.text.length).toBeLessThan(200);
+    }
+
+    const reconstructedOriginal = segments
+      .filter((s) => s.kind !== 'insert')
+      .map((s) => s.text)
+      .join('');
+    const reconstructedRevised = segments
+      .filter((s) => s.kind !== 'delete')
+      .map((s) => s.text)
+      .join('');
+
+    expect(reconstructedOriginal).toBe(original);
+    expect(reconstructedRevised).toBe(revised);
+  });
 });

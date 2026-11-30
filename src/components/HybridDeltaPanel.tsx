@@ -70,12 +70,7 @@ function formatLatency(ms: number): string {
 }
 
 export function HybridDeltaPanel({
-  delta,
-  triageTelemetry,
-  escalationTelemetry,
-  hasEscalation,
-  viewMode,
-  onViewModeChange
+  delta
 }: HybridDeltaPanelProps) {
   const scoreShiftLabel =
     delta.riskScoreDelta > 0
@@ -92,58 +87,6 @@ export function HybridDeltaPanel({
           <span className="telemetry-label">Hybrid AI Value Delta</span>
           <h3>Stage 1 (On-Device) vs. Stage 2 (Cloud Synthesis)</h3>
         </div>
-
-        {hasEscalation && (
-          <div
-            className="tab-group"
-            role="tablist"
-            aria-label="Analysis stage view"
-            onKeyDown={(event) => {
-              const order: Array<'merged' | 'triage' | 'escalation'> = [
-                'merged',
-                'triage',
-                'escalation'
-              ];
-              const idx = order.indexOf(viewMode);
-              if (event.key === 'ArrowRight') {
-                event.preventDefault();
-                onViewModeChange(order[(idx + 1) % order.length]);
-              } else if (event.key === 'ArrowLeft') {
-                event.preventDefault();
-                onViewModeChange(order[(idx - 1 + order.length) % order.length]);
-              }
-            }}
-          >
-            <button
-              type="button"
-              role="tab"
-              aria-selected={viewMode === 'merged'}
-              className={`tab-btn ${viewMode === 'merged' ? 'active' : ''}`}
-              onClick={() => onViewModeChange('merged')}
-            >
-              Merged / Escalated
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={viewMode === 'triage'}
-              className={`tab-btn ${viewMode === 'triage' ? 'active' : ''}`}
-              onClick={() => onViewModeChange('triage')}
-            >
-              Stage 1 ({triageTelemetry.badge})
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={viewMode === 'escalation'}
-              className={`tab-btn ${viewMode === 'escalation' ? 'active' : ''}`}
-              onClick={() => onViewModeChange('escalation')}
-              title="Inspect Stage 2 Cloud Escalation output"
-            >
-              Stage 2 ({escalationTelemetry ? escalationTelemetry.badge : 'N/A'})
-            </button>
-          </div>
-        )}
       </div>
 
       <div className="delta-metrics-grid mono tabular">

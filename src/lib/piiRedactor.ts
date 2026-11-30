@@ -136,7 +136,7 @@ const PII_RULES: PatternRule[] = [
   {
     category: 'ADDRESS',
     regex:
-      /\b\d{1,5}[ \t]+[A-Za-z0-9.]+(?:[ \t]+[A-Za-z0-9.]+){0,4}[ \t]+(?:Street|St\.?|Avenue|Ave\.?|Boulevard|Blvd\.?|Road|Rd\.?|Drive|Dr\.?|Lane|Ln\.?|Terrace|Ter\.?|Court|Ct\.?|Place|Pl\.?|Way|Parkway|Pkwy\.?)(?:(?:,[ \t]*|[ \t]+)(?:Suite|Ste\.?|Apt\.?|Apartment|Unit|Floor|Fl\.?|#)[ \t]*[A-Za-z0-9-]+)?(?:,[ \t]*[A-Za-z][A-Za-z. \t-]{1,28},[ \t]*[A-Z]{2}(?:[ \t]+\d{5}(?:-\d{4})?)?)?\b/gi
+      /\b\d{2,5}[A-Za-z]?[ \t]+(?!(?:[A-Za-z0-9.]+[ \t]+){0,3}(?:in[ \t]+no[ \t]+way|by[ \t]+way[ \t]+of|in[ \t]+any[ \t]+way)\b)(?:[A-Z][A-Za-z0-9.'-]*|\d+(?:st|nd|rd|th))(?:[ \t]+(?:[A-Z][A-Za-z0-9.'-]*|\d+(?:st|nd|rd|th)|of|the|and|N|S|E|W|NE|NW|SE|SW)){0,4}[ \t]+(?:Street|St\.?|Avenue|Ave\.?|Boulevard|Blvd\.?|Road|Rd\.?|Drive|Dr\.?|Lane|Ln\.?|Terrace|Ter\.?|Court|Ct\.?|Place|Pl\.?|Way|Parkway|Pkwy\.?)(?:(?:,[ \t]*|[ \t]+)(?:Suite|Ste\.?|Apt\.?|Apartment|Unit|Floor|Fl\.?|#)[ \t]*[A-Za-z0-9-]+)?(?:,[ \t]*[A-Z][A-Za-z. \t-]{1,28},[ \t]*[A-Z]{2}(?:[ \t]+\d{5}(?:-\d{4})?)?)?\b/g
   },
   {
     category: 'ADDRESS',

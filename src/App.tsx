@@ -16,11 +16,28 @@ import {
   type AnalysisViewMode
 } from './components/HybridDeltaPanel';
 import { LocalHistoryDrawer } from './components/LocalHistoryDrawer';
+import { PdfSignModal } from './components/PdfSignModal';
 import { RedactionDiff } from './components/RedactionDiff';
 import { TelemetryBar } from './components/TelemetryBar';
 import { SAMPLE_DOCUMENTS } from './data/sampleDocuments';
 import { extractPartialClausesFromStream } from './lib/analysisParser';
 import type { IngestedDocumentMeta } from './lib/documentIngestor';
+import {
+  DATE_FORMAT_OPTIONS,
+  hasProfileLock,
+  loadPrivateProfile,
+  loadProfileLock,
+  requestExtensionProfileSync,
+  savePrivateProfile,
+  saveProfileLockFromSync,
+  setupProfileLock,
+  verifyProfilePasskey,
+  verifyProfilePin,
+  type DateFormatOption,
+  type PrivateProfile,
+  type ProfileLockState
+} from './lib/privateProfile';
+import { extractTransparentSignature } from './lib/signatureProcessor';
 import {
   getInitialRuntimeStatus,
   getUnconfiguredRuntimeStatus,
@@ -178,7 +195,6 @@ export function App() {
     return () => window.clearTimeout(timer);
   }, [expandedClauseId]);
   const [diagnosticsOpen, setDiagnosticsOpen] = useState(false);
-  const [exportMenuOpen, setExportMenuOpen] = useState(false);
   const [policyMode, setPolicyMode] =
     useState<HybridPolicyMode>('prefer_on_device');
   const [runCloudEscalation, setRunCloudEscalation] = useState(true);
@@ -222,7 +238,30 @@ export function App() {
   const [streamPreview, setStreamPreview] = useState('');
   const [elapsedSeconds, setElapsedSeconds] = useState(0);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [errorToastCollapsed, setErrorToastCollapsed] = useState(false);
+  const [errorModalOpen, setErrorModalOpen] = useState(false);
   const [cancelNotice, setCancelNotice] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!errorMessage) {
+      setErrorToastCollapsed(false);
+      setErrorModalOpen(false);
+      return;
+    }
+    setErrorToastCollapsed(false);
+  }, [errorMessage]);
+
+  useEffect(() => {
+    if (!errorMessage || errorModalOpen || errorToastCollapsed) return;
+    const timer = window.setTimeout(() => setErrorToastCollapsed(true), 6000);
+    return () => window.clearTimeout(timer);
+  }, [errorMessage, errorModalOpen, errorToastCollapsed]);
+
+  useEffect(() => {
+    if (!cancelNotice) return;
+    const timer = window.setTimeout(() => setCancelNotice(null), 10000);
+    return () => window.clearTimeout(timer);
+  }, [cancelNotice]);
 
   useEffect(() => {
     if (!isAnalyzing) {
@@ -263,6 +302,25 @@ export function App() {
 
   const [analysisViewMode, setAnalysisViewMode] =
     useState<AnalysisViewMode>('merged');
+  const [summaryExpanded, setSummaryExpanded] = useState(false);
+  const [summaryOverflows, setSummaryOverflows] = useState(false);
+  const summaryRef = useRef<HTMLParagraphElement | null>(null);
+
+  useEffect(() => {
+    const checkOverflow = () => {
+      const el = summaryRef.current;
+      if (!el) {
+        setSummaryOverflows(false);
+        return;
+      }
+      if (!summaryExpanded) {
+        setSummaryOverflows(el.scrollHeight > el.clientHeight + 1);
+      }
+    };
+    checkOverflow();
+    window.addEventListener('resize', checkOverflow);
+    return () => window.removeEventListener('resize', checkOverflow);
+  }, [report, analysisViewMode, summaryExpanded]);
   const [severityFilter, setSeverityFilter] = useState<'all' | ClauseSeverity>(
     'all'
   );
@@ -273,28 +331,98 @@ export function App() {
     null
   );
   const [restoreVaultForExport, setRestoreVaultForExport] = useState(false);
-  const [signatureDataUrl, setSignatureDataUrl] = useState<string | null>(() => {
-    try {
-      return window.localStorage.getItem('legalease_signature_png');
-    } catch {
-      return null;
+  const [privateProfile, setPrivateProfile] = useState<PrivateProfile>(() =>
+    loadPrivateProfile()
+  );
+  const [isProfileUnlocked, setIsProfileUnlocked] = useState(false);
+
+  useEffect(() => {
+    if (!diagnosticsOpen) {
+      setIsProfileUnlocked(false);
+      setProfilePinInput('');
+      setProfileLockError(null);
     }
-  });
+  }, [diagnosticsOpen]);
+
+  useEffect(() => {
+    const handleVisibilityChange = () => {
+      if (document.hidden) {
+        setIsProfileUnlocked(false);
+        setProfilePinInput('');
+        setProfileLockError(null);
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    return () => {
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+    };
+  }, []);
+  const [profileLockConfigured, setProfileLockConfigured] = useState(() =>
+    hasProfileLock()
+  );
+  const [profilePinInput, setProfilePinInput] = useState('');
+  const [enablePasskeyOnSetup, setEnablePasskeyOnSetup] = useState(true);
+  const [profileLockError, setProfileLockError] = useState<string | null>(null);
+  const [signModalOpen, setSignModalOpen] = useState(false);
+  const signatureDataUrl = privateProfile.signatureDataUrl;
   const [includeSignature, setIncludeSignature] = useState(false);
   const [exportCopied, setExportCopied] = useState(false);
 
-  const handleSignatureChange = (next: string | null) => {
-    setSignatureDataUrl(next);
-    try {
-      if (next) {
-        window.localStorage.setItem('legalease_signature_png', next);
-      } else {
-        window.localStorage.removeItem('legalease_signature_png');
-      }
-    } catch {
-      // Ignore storage errors
-    }
+  const updatePrivateProfile = (
+    updater: PrivateProfile | ((prev: PrivateProfile) => PrivateProfile)
+  ) => {
+    setPrivateProfile((prev) => {
+      const next = typeof updater === 'function' ? updater(prev) : updater;
+      savePrivateProfile(next);
+      return next;
+    });
   };
+
+  const handleSignatureChange = (next: string | null) => {
+    updatePrivateProfile((prev) => ({
+      ...prev,
+      signatureDataUrl: next
+    }));
+  };
+
+  useEffect(() => {
+    requestExtensionProfileSync();
+    const handleMessage = (event: MessageEvent) => {
+      if (event.source !== window || !event.data || typeof event.data !== 'object') {
+        return;
+      }
+      const msg = event.data as {
+        type?: string;
+        profile?: Partial<PrivateProfile>;
+        lock?: ProfileLockState | null;
+      };
+      if (
+        msg.type === 'LEGALEASE_SYNC_PROFILE_RESPONSE' ||
+        msg.type === 'LEGALEASE_PROFILE_SYNC_RESPONSE' ||
+        msg.type === 'LEGALEASE_PROFILE_DATA'
+      ) {
+        if (msg.profile) {
+          setPrivateProfile((prev) => {
+            const merged: PrivateProfile = {
+              ...prev,
+              ...msg.profile,
+              signatureDataUrl:
+                msg.profile?.signatureDataUrl ?? prev.signatureDataUrl,
+              dateFormat: msg.profile?.dateFormat || prev.dateFormat
+            };
+            savePrivateProfile(merged, { broadcastToExtension: false });
+            return merged;
+          });
+        }
+        if (msg.lock !== undefined) {
+          saveProfileLockFromSync(msg.lock);
+          setProfileLockConfigured(hasProfileLock());
+        }
+      }
+    };
+    window.addEventListener('message', handleMessage);
+    return () => window.removeEventListener('message', handleMessage);
+  }, []);
 
   const [sampleMenuOpen, setSampleMenuOpen] = useState(false);
   const [policyMenuOpen, setPolicyMenuOpen] = useState(false);
@@ -664,7 +792,21 @@ export function App() {
     abortControllerRef.current?.abort();
   };
 
-  const runAnalysis = async (forceSandboxOverride?: boolean) => {
+  const reportCacheRef = useRef(new Map<string, HybridExecutionReport>());
+
+  const simpleHash = (input: string): string => {
+    let hash = 2166136261;
+    for (let i = 0; i < input.length; i += 1) {
+      hash ^= input.charCodeAt(i);
+      hash = Math.imul(hash, 16777619);
+    }
+    return (hash >>> 0).toString(16);
+  };
+
+  const runAnalysis = async (
+    forceSandboxOverride?: boolean,
+    bypassCache = false
+  ) => {
     if (!documentText.trim() && inlineAttachments.length === 0) {
       setErrorMessage(
         'Paste or upload a contract, policy, PDF, DOCX, or scanned image first.'
@@ -675,6 +817,21 @@ export function App() {
       typeof forceSandboxOverride === 'boolean'
         ? forceSandboxOverride
         : !firebaseHandle || useSimulatedSandbox;
+
+    const reportCacheKey = `${policyMode}:${simpleHash(documentText)}`;
+    if (!bypassCache && inlineAttachments.length === 0 && !effectiveSandbox) {
+      const cachedReport = reportCacheRef.current.get(reportCacheKey);
+      if (cachedReport) {
+        setErrorMessage(null);
+        setCancelNotice(null);
+        setReport(cachedReport);
+        setAnalysisViewMode(cachedReport.escalation ? 'merged' : 'triage');
+        setSeverityFilter('all');
+        setClauseDecisions({});
+        setNegotiatingClause(null);
+        return;
+      }
+    }
 
     abortControllerRef.current?.abort();
     const controller = new AbortController();
@@ -699,6 +856,7 @@ export function App() {
         enableSemanticPii,
         inlineAttachments:
           inlineAttachments.length > 0 ? inlineAttachments : undefined,
+        bypassCache,
         signal: controller.signal,
         onStageChange: (stage) => {
           setActiveStage(stage);
@@ -710,6 +868,9 @@ export function App() {
           setStreamPreview((prev) => prev + chunkText);
         }
       });
+      if (inlineAttachments.length === 0 && !effectiveSandbox) {
+        reportCacheRef.current.set(reportCacheKey, executionReport);
+      }
       setReport(executionReport);
       setAnalysisViewMode(executionReport.escalation ? 'merged' : 'triage');
       setSeverityFilter('all');
@@ -737,9 +898,14 @@ export function App() {
             // Local history persistence is best-effort.
           });
       }
+      if (executionReport.escalationBlockedReason) {
+        setErrorMessage(
+          `Cloud AI Stage 2 unavailable: ${executionReport.escalationBlockedReason}`
+        );
+      }
     } catch (err) {
       if (err instanceof Error && err.name === 'AbortError') {
-        setCancelNotice('Hybrid analysis cancelled by user.');
+        setErrorMessage('Hybrid analysis cancelled by user.');
       } else {
         setErrorMessage(
           err instanceof Error ? err.message : 'Hybrid document analysis failed.'
@@ -759,11 +925,25 @@ export function App() {
 
   const activeAnalysis: DocumentAnalysisResult | null = useMemo(() => {
     if (!report) return null;
-    if (analysisViewMode === 'triage') return report.triage;
-    if (analysisViewMode === 'escalation') {
-      return report.escalation ?? report.triage;
-    }
-    return report.escalation ?? report.triage;
+    const raw =
+      analysisViewMode === 'triage'
+        ? report.triage
+        : report.escalation ?? report.triage;
+    const seenIds = new Set<string>();
+    const seenTitleExcerpts = new Set<string>();
+    const dedupedClauses = raw.clauses.filter((clause) => {
+      const id = clause.id?.trim();
+      const titleExcerpt = `${clause.title.trim().toLowerCase()}::${clause.excerpt.trim().toLowerCase()}`;
+      if (id && seenIds.has(id)) return false;
+      if (seenTitleExcerpts.has(titleExcerpt)) return false;
+      if (id) seenIds.add(id);
+      seenTitleExcerpts.add(titleExcerpt);
+      return true;
+    });
+    return {
+      ...raw,
+      clauses: dedupedClauses
+    };
   }, [report, analysisViewMode]);
 
   const clauseDeltaMap = useMemo(() => {
@@ -787,10 +967,19 @@ export function App() {
 
   const filteredClauses = useMemo(() => {
     if (!activeAnalysis) return [];
-    if (severityFilter === 'all') return activeAnalysis.clauses;
-    return activeAnalysis.clauses.filter(
-      (clause) => clause.severity === severityFilter
-    );
+    const seenIds = new Set<string>();
+    const seenTitleExcerpts = new Set<string>();
+    const deduped = activeAnalysis.clauses.filter((clause) => {
+      const id = clause.id?.trim();
+      const titleExcerpt = `${clause.title.trim().toLowerCase()}::${clause.excerpt.trim().toLowerCase()}`;
+      if (id && seenIds.has(id)) return false;
+      if (seenTitleExcerpts.has(titleExcerpt)) return false;
+      if (id) seenIds.add(id);
+      seenTitleExcerpts.add(titleExcerpt);
+      return true;
+    });
+    if (severityFilter === 'all') return deduped;
+    return deduped.filter((clause) => clause.severity === severityFilter);
   }, [activeAnalysis, severityFilter]);
 
   const handleClauseDecisionChange = (
@@ -963,6 +1152,10 @@ export function App() {
 
   const handleNewDocument = () => {
     setReport(null);
+    setDocumentText('');
+    setInlineAttachments([]);
+    setIngestedSource(null);
+    setIngestedMeta(null);
     setActiveStage(null);
     setStreamPreview('');
     setErrorMessage(null);
@@ -970,6 +1163,7 @@ export function App() {
     setNegotiatingClause(null);
     setReviewStep('issues');
     setPrivacyDrawerOpen(false);
+    setSignModalOpen(false);
   };
 
   const statusLabel =
@@ -977,7 +1171,7 @@ export function App() {
       ? "On-Device Ready"
       : useSimulatedSandbox || !runtimeStatus.configured
         ? "Sandbox Ready"
-        : "Hybrid Ready";
+        : "Cloud Ready";
 
   const statusDotClass =
     chromeAvailability === "available"
@@ -1044,51 +1238,6 @@ export function App() {
             </button>
           )}
 
-          {activeAnalysis && report && (
-            <div className="export-menu-wrap">
-              <button
-                type="button"
-                className="btn"
-                onClick={() => setExportMenuOpen((prev) => !prev)}
-                aria-expanded={exportMenuOpen}
-              >
-                Export ▾
-              </button>
-              {exportMenuOpen && (
-                <div className="export-menu" role="menu">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      void handleCopyMarkdown();
-                      setExportMenuOpen(false);
-                    }}
-                  >
-                    {exportCopied ? "Copied Markdown" : "Copy Markdown"}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      void handleExportEditedDocument();
-                      setExportMenuOpen(false);
-                    }}
-                  >
-                    {ingestedSource
-                      ? `Download .${ingestedSource.extension}`
-                      : 'Download .md'}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setExportMenuOpen(false);
-                      window.print();
-                    }}
-                  >
-                    Print PDF
-                  </button>
-                </div>
-              )}
-            </div>
-          )}
         </div>
       </header>
 
@@ -1262,9 +1411,341 @@ export function App() {
               <span>Sandbox Mode</span>
             </label>
           </div>
+
+          <div
+            style={{
+              marginTop: '1.25rem',
+              paddingTop: '1rem',
+              borderTop: '1px solid var(--border-subtle, #334155)'
+            }}
+          >
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                marginBottom: '0.5rem'
+              }}
+            >
+              <div className="telemetry-label" style={{ marginBottom: 0 }}>
+                Private Profile &amp; Signing
+              </div>
+              {isProfileUnlocked && (
+                <button
+                  type="button"
+                  className="btn-secondary"
+                  style={{ fontSize: '0.75rem', padding: '0.25rem 0.6rem' }}
+                  onClick={() => {
+                    setIsProfileUnlocked(false);
+                    setProfilePinInput('');
+                    setProfileLockError(null);
+                  }}
+                >
+                  Lock Profile
+                </button>
+              )}
+            </div>
+
+            {!isProfileUnlocked ? (
+              <div
+                style={{
+                  background: 'var(--bg-paper)',
+                  border: '1px solid var(--border-subtle)',
+                  borderRadius: '8px',
+                  padding: '0.85rem',
+                  color: 'var(--ink)'
+                }}
+              >
+                <p style={{ margin: '0 0 0.6rem 0', fontSize: '0.82rem', color: 'var(--ink-muted)' }}>
+                  {profileLockConfigured
+                    ? 'Private Profile is locked. Enter your PIN/Password or use your device passkey to view or edit.'
+                    : 'Set a PIN or Password (and optional Passkey) to protect your Private Profile.'}
+                </p>
+                <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap', alignItems: 'center' }}>
+                  <input
+                    type="password"
+                    className="input"
+                    placeholder={profileLockConfigured ? 'Enter PIN / Password' : 'Create PIN / Password (min 4 chars)'}
+                    value={profilePinInput}
+                    onChange={(e) => {
+                      setProfilePinInput(e.target.value);
+                      setProfileLockError(null);
+                    }}
+                    style={{
+                      flex: '1 1 180px'
+                    }}
+                  />
+                  {profileLockConfigured ? (
+                    <>
+                      <button
+                        type="button"
+                        className="btn btn-primary"
+                        onClick={async () => {
+                          const ok = await verifyProfilePin(profilePinInput);
+                          if (ok) {
+                            setIsProfileUnlocked(true);
+                            setProfilePinInput('');
+                            setProfileLockError(null);
+                          } else {
+                            setProfileLockError('Incorrect PIN or Password.');
+                          }
+                        }}
+                      >
+                        Unlock with PIN
+                      </button>
+                      {loadProfileLock()?.credentialId && (
+                        <button
+                          type="button"
+                          className="btn-secondary"
+                          onClick={async () => {
+                            const ok = await verifyProfilePasskey();
+                            if (ok) {
+                              setIsProfileUnlocked(true);
+                              setProfilePinInput('');
+                              setProfileLockError(null);
+                            } else {
+                              setProfileLockError('Passkey verification cancelled or failed.');
+                            }
+                          }}
+                        >
+                          Unlock with Passkey
+                        </button>
+                      )}
+                    </>
+                  ) : (
+                    <button
+                      type="button"
+                      className="btn btn-primary"
+                      onClick={async () => {
+                        const res = await setupProfileLock(
+                          profilePinInput,
+                          enablePasskeyOnSetup
+                        );
+                        if (res.ok) {
+                          setProfileLockConfigured(true);
+                          setIsProfileUnlocked(true);
+                          setProfilePinInput('');
+                          setProfileLockError(null);
+                        } else {
+                          setProfileLockError(res.error || 'Failed to set lock.');
+                        }
+                      }}
+                    >
+                      Set Lock &amp; Unlock
+                    </button>
+                  )}
+                </div>
+                {!profileLockConfigured && (
+                  <label
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: '0.4rem',
+                      marginTop: '0.55rem',
+                      fontSize: '0.78rem',
+                      color: 'var(--ink-muted)',
+                      cursor: 'pointer'
+                    }}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={enablePasskeyOnSetup}
+                      onChange={(e) => setEnablePasskeyOnSetup(e.target.checked)}
+                    />
+                    Also enable Device Passkey / Biometrics
+                  </label>
+                )}
+                {profileLockError && (
+                  <div style={{ marginTop: '0.45rem', fontSize: '0.78rem', color: 'var(--accent-crimson)' }}>
+                    {profileLockError}
+                  </div>
+                )}
+              </div>
+            ) : (
+              <>
+            <div
+              style={{
+                display: 'grid',
+                gridTemplateColumns: '1fr 1fr',
+                gap: '0.5rem',
+                marginBottom: '0.6rem'
+              }}
+            >
+              <input
+                type="text"
+                className="input"
+                placeholder="Full Name"
+                value={privateProfile.fullName}
+                onChange={(e) =>
+                  updatePrivateProfile((prev) => ({
+                    ...prev,
+                    fullName: e.target.value
+                  }))
+                }
+              />
+              <input
+                type="email"
+                className="input"
+                placeholder="Email"
+                value={privateProfile.email}
+                onChange={(e) =>
+                  updatePrivateProfile((prev) => ({
+                    ...prev,
+                    email: e.target.value
+                  }))
+                }
+              />
+              <input
+                type="tel"
+                className="input"
+                placeholder="Phone"
+                value={privateProfile.phone}
+                onChange={(e) =>
+                  updatePrivateProfile((prev) => ({
+                    ...prev,
+                    phone: e.target.value
+                  }))
+                }
+              />
+              <input
+                type="text"
+                className="input"
+                placeholder="Company"
+                value={privateProfile.company}
+                onChange={(e) =>
+                  updatePrivateProfile((prev) => ({
+                    ...prev,
+                    company: e.target.value
+                  }))
+                }
+              />
+              <input
+                type="text"
+                className="input"
+                placeholder="Title"
+                value={privateProfile.title}
+                onChange={(e) =>
+                  updatePrivateProfile((prev) => ({
+                    ...prev,
+                    title: e.target.value
+                  }))
+                }
+              />
+              <input
+                type="text"
+                className="input"
+                placeholder="Address"
+                value={privateProfile.address}
+                onChange={(e) =>
+                  updatePrivateProfile((prev) => ({
+                    ...prev,
+                    address: e.target.value
+                  }))
+                }
+              />
+            </div>
+
+            <div style={{ marginBottom: '0.65rem' }}>
+              <label
+                style={{
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: '0.25rem',
+                  fontSize: '0.82rem'
+                }}
+              >
+                <span>Preferred Date Format</span>
+                <select
+                  className="le-select"
+                  value={privateProfile.dateFormat}
+                  onChange={(e) =>
+                    updatePrivateProfile((prev) => ({
+                      ...prev,
+                      dateFormat: e.target.value as DateFormatOption
+                    }))
+                  }
+                >
+                  {DATE_FORMAT_OPTIONS.map((opt) => (
+                    <option key={opt.value} value={opt.value}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            </div>
+
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: '0.6rem',
+                flexWrap: 'wrap'
+              }}
+            >
+              <label className="btn-secondary" style={{ cursor: 'pointer' }}>
+                Upload Signature (Auto-Transparent)
+                <input
+                  type="file"
+                  accept="image/*"
+                  style={{ display: 'none' }}
+                  onChange={(e) => {
+                    const file = e.target.files?.[0];
+                    if (!file) return;
+                    void extractTransparentSignature(file)
+                      .then((png) => handleSignatureChange(png))
+                      .catch((err) =>
+                        setErrorMessage(
+                          err instanceof Error
+                            ? err.message
+                            : 'Failed to process signature.'
+                        )
+                      );
+                    e.target.value = '';
+                  }}
+                />
+              </label>
+              {privateProfile.signatureDataUrl && (
+                <>
+                  <img
+                    src={privateProfile.signatureDataUrl}
+                    alt="Saved signature preview"
+                    style={{
+                      height: '34px',
+                      background: '#fff',
+                      padding: '2px 6px',
+                      borderRadius: '4px'
+                    }}
+                  />
+                  <button
+                    type="button"
+                    className="btn-secondary"
+                    onClick={() => handleSignatureChange(null)}
+                  >
+                    Clear
+                  </button>
+                </>
+              )}
+            </div>
+              </>
+            )}
+          </div>
           </aside>
         </div>
       )}
+
+      {signModalOpen &&
+        ingestedSource?.extension === 'pdf' &&
+        ingestedSource.originalBuffer && (
+          <PdfSignModal
+            open={signModalOpen}
+            onClose={() => setSignModalOpen(false)}
+            pdfBytes={ingestedSource.originalBuffer}
+            filename={ingestedSource.filename}
+            profile={privateProfile}
+            policyMode={policyMode}
+            onUpdateSignature={(sig) => handleSignatureChange(sig)}
+          />
+        )}
 
       <main className="single-canvas">
         {!activeAnalysis && !report && !isAnalyzing ? (
@@ -1275,18 +1756,6 @@ export function App() {
                 Personal details are masked locally in your browser before any AI analysis runs.
               </p>
             </div>
-
-            {errorMessage && (
-              <div className="error-banner" role="alert">
-                {errorMessage}
-              </div>
-            )}
-
-            {cancelNotice && (
-              <div className="error-banner" role="status">
-                {cancelNotice}
-              </div>
-            )}
 
             <div className="doc-sheet">
               <div className="doc-sheet-header">
@@ -1452,28 +1921,62 @@ export function App() {
                   />
                 </div>
 
-                <button
-                  type="button"
-                  className="btn btn-primary"
-                  onClick={() => void runAnalysis()}
-                  disabled={!documentText.trim() && inlineAttachments.length === 0}
-                >
-                  <svg
-                    width="15"
-                    height="15"
-                    viewBox="0 0 24 24"
-                    fill="none"
-                    stroke="currentColor"
-                    strokeWidth="2"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                    aria-hidden="true"
+                <div style={{ position: 'relative', display: 'inline-flex', alignItems: 'center' }}>
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    onClick={() => void runAnalysis()}
+                    disabled={!documentText.trim() && inlineAttachments.length === 0}
                   >
-                    <path d="M22 2L11 13" />
-                    <path d="M22 2L15 22L11 13L2 9L22 2Z" />
-                  </svg>
-                  <span>Review Document</span>
-                </button>
+                    <svg
+                      width="15"
+                      height="15"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="2"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                      aria-hidden="true"
+                    >
+                      <path d="M22 2L11 13" />
+                      <path d="M22 2L15 22L11 13L2 9L22 2Z" />
+                    </svg>
+                    <span>Review Document</span>
+                  </button>
+                  {ingestedSource?.extension === 'pdf' && ingestedSource.originalBuffer && (
+                    <button
+                      type="button"
+                      className="btn btn-secondary"
+                      onClick={() => setSignModalOpen(true)}
+                      style={{
+                        position: 'absolute',
+                        top: 'calc(100% + 8px)',
+                        left: 0,
+                        width: '100%',
+                        justifyContent: 'center',
+                        whiteSpace: 'nowrap',
+                        zIndex: 10
+                      }}
+                    >
+                      <svg
+                        width="15"
+                        height="15"
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth="2"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                        aria-hidden="true"
+                      >
+                        <path d="M12 20h9" />
+                        <path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z" />
+                      </svg>
+                      <span>Sign Document</span>
+                    </button>
+                  )}
+                </div>
               </div>
 
               <div className="doc-meta-line">
@@ -1512,18 +2015,6 @@ export function App() {
                 <div className="progress-track" aria-hidden="true">
                   <div className="progress-indeterminate" />
                 </div>
-              </div>
-            )}
-
-            {errorMessage && (
-              <div className="error-banner" role="alert">
-                {errorMessage}
-              </div>
-            )}
-
-            {cancelNotice && !isAnalyzing && (
-              <div className="error-banner" role="status">
-                {cancelNotice}
               </div>
             )}
 
@@ -1634,15 +2125,37 @@ export function App() {
                       <button
                         type="button"
                         className="btn btn-sm"
+                        onClick={() => void runAnalysis(undefined, true)}
+                        disabled={isAnalyzing}
+                      >
+                        Rerun Review
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-sm"
                         onClick={handleNewDocument}
                       >
                         ← New Document
                       </button>
                     </div>
                   </div>
-                  <p className="review-summary-text">
+                  <p
+                    ref={summaryRef}
+                    className={`review-summary-text${summaryExpanded ? '' : ' clamped'}`}
+                  >
                     {activeAnalysis.executiveSummary}
                   </p>
+                  {activeAnalysis.executiveSummary &&
+                    (summaryOverflows || summaryExpanded) && (
+                      <button
+                        type="button"
+                        className="review-summary-toggle"
+                        onClick={() => setSummaryExpanded((prev) => !prev)}
+                        aria-expanded={summaryExpanded}
+                      >
+                        {summaryExpanded ? 'Show less ▴' : 'Show more ▾'}
+                      </button>
+                    )}
                 </div>
 
                 {reviewStep === 'issues' && (
@@ -1675,9 +2188,9 @@ export function App() {
                             );
                           })()}
                         </div>
-                                <div
-                                  className="grammarly-doc-body"
-                                  ref={docBodyRef}
+                        <div
+                          className="grammarly-doc-body"
+                          ref={docBodyRef}
                                   onMouseUp={() => {
                                     const sel = window.getSelection();
                                     const rawText = sel?.toString().trim() ?? '';
@@ -1989,9 +2502,34 @@ export function App() {
                           style={{
                             display: 'flex',
                             justifyContent: 'flex-end',
+                            gap: '12px',
                             marginTop: '16px'
                           }}
                         >
+                          {ingestedSource?.extension === 'pdf' &&
+                            ingestedSource.originalBuffer && (
+                              <button
+                                type="button"
+                                className="btn btn-secondary"
+                                onClick={() => setSignModalOpen(true)}
+                              >
+                                <svg
+                                  width="15"
+                                  height="15"
+                                  viewBox="0 0 24 24"
+                                  fill="none"
+                                  stroke="currentColor"
+                                  strokeWidth="2"
+                                  strokeLinecap="round"
+                                  strokeLinejoin="round"
+                                  aria-hidden="true"
+                                >
+                                  <path d="M12 20h9" />
+                                  <path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z" />
+                                </svg>
+                                <span>Sign Document</span>
+                              </button>
+                            )}
                           <button
                             type="button"
                             className="btn btn-primary"
@@ -2022,17 +2560,42 @@ export function App() {
                     </div>
                     <ContractDiffView
                       redaction={report.redaction}
+                      documentFormat={ingestedMeta?.format}
+                      originalBuffer={ingestedSource?.originalBuffer}
                       clauses={activeAnalysis.clauses}
                       decisions={clauseDecisions}
                       restoreVaultForView={restoreVaultForExport}
                       onToggleRestoreVault={setRestoreVaultForExport}
                       includeSignature={includeSignature}
-                      onToggleIncludeSignature={setIncludeSignature}
+                      onToggleIncludeSignature={(next) => {
+                        setIncludeSignature(next);
+                        if (
+                          next &&
+                          ingestedSource?.extension === 'pdf' &&
+                          ingestedSource.originalBuffer
+                        ) {
+                          setSignModalOpen(true);
+                        }
+                      }}
                       signatureDataUrl={signatureDataUrl}
                       onSignatureChange={handleSignatureChange}
                       onExport={() => {
                         void handleExportEditedDocument();
                       }}
+                      onCopyMarkdown={() => {
+                        void handleCopyMarkdown();
+                      }}
+                      exportCopied={exportCopied}
+                      downloadLabel={
+                        ingestedSource
+                          ? `Download .${ingestedSource.extension}`
+                          : 'Download .md'
+                      }
+                      canSignPdf={Boolean(
+                        ingestedSource?.extension === 'pdf' &&
+                          ingestedSource.originalBuffer
+                      )}
+                      onSignDocument={() => setSignModalOpen(true)}
                     />
                   </div>
                 )}
@@ -2075,7 +2638,11 @@ export function App() {
               </button>
             </div>
             <div className="privacy-drawer-body">
-              <RedactionDiff redaction={report.redaction} />
+              <RedactionDiff
+                redaction={report.redaction}
+                documentFormat={ingestedMeta?.format}
+                originalBuffer={ingestedSource?.originalBuffer}
+              />
             </div>
           </aside>
         </div>
@@ -2101,6 +2668,136 @@ export function App() {
         onDeleteRecord={(id) => void handleDeleteHistoryRecord(id)}
         onClearAll={() => void handleClearHistory()}
       />
+
+      {errorMessage && (
+        <>
+          {errorToastCollapsed ? (
+            <button
+              type="button"
+              className="error-mini-badge"
+              aria-label="Show error details"
+              title="Error — click to view details"
+              onClick={() => setErrorModalOpen(true)}
+            >
+              <svg
+                width="16"
+                height="16"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2.2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
+              >
+                <circle cx="12" cy="12" r="10" />
+                <line x1="12" y1="8" x2="12" y2="12" />
+                <line x1="12" y1="16" x2="12.01" y2="16" />
+              </svg>
+            </button>
+          ) : (
+            <button
+              type="button"
+              className="error-toast"
+              role="alert"
+              onClick={() => setErrorModalOpen(true)}
+            >
+              <span className="error-toast-icon" aria-hidden="true">
+                <svg
+                  width="15"
+                  height="15"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2.2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                >
+                  <circle cx="12" cy="12" r="10" />
+                  <line x1="12" y1="8" x2="12" y2="12" />
+                  <line x1="12" y1="16" x2="12.01" y2="16" />
+                </svg>
+              </span>
+              <span className="error-toast-heading">
+                {(() => {
+                  const firstLine = errorMessage.split(/\r?\n/)[0].trim();
+                  const colonIdx = firstLine.indexOf(':');
+                  if (colonIdx > 0 && colonIdx <= 48) {
+                    return firstLine.slice(0, colonIdx);
+                  }
+                  return firstLine.length > 52 ? `${firstLine.slice(0, 49)}...` : firstLine;
+                })()}
+              </span>
+            </button>
+          )}
+
+          {errorModalOpen && (
+            <div
+              className="error-modal-backdrop"
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="error-modal-title"
+              onClick={() => setErrorModalOpen(false)}
+            >
+              <div className="error-modal" onClick={(e) => e.stopPropagation()}>
+                <div className="error-modal-header">
+                  <div className="error-modal-title-row">
+                    <span className="error-toast-icon" aria-hidden="true">
+                      <svg
+                        width="16"
+                        height="16"
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth="2.2"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                      >
+                        <circle cx="12" cy="12" r="10" />
+                        <line x1="12" y1="8" x2="12" y2="12" />
+                        <line x1="12" y1="16" x2="12.01" y2="16" />
+                      </svg>
+                    </span>
+                    <h3 id="error-modal-title" className="error-modal-title">
+                      Error Details
+                    </h3>
+                  </div>
+                  <button
+                    type="button"
+                    className="error-banner-dismiss"
+                    aria-label="Close"
+                    onClick={() => setErrorModalOpen(false)}
+                  >
+                    ×
+                  </button>
+                </div>
+                <div className="error-modal-body">
+                  <p className="error-modal-message">{errorMessage}</p>
+                </div>
+                <div className="error-modal-footer">
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    onClick={() => setErrorModalOpen(false)}
+                  >
+                    Close
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-primary btn-sm"
+                    onClick={() => {
+                      setErrorModalOpen(false);
+                      setErrorMessage(null);
+                    }}
+                  >
+                    Dismiss Error
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+        </>
+      )}
     </div>
   );
 }

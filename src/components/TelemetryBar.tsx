@@ -96,11 +96,9 @@ export function TelemetryBar({
   triageTelemetry,
   escalationTelemetry,
   semanticPii,
-  cloudDegradation,
   onWarmUpNano,
   onReprobeNano,
-  onRefreshAppCheck,
-  onEnableSandbox
+  onRefreshAppCheck
 }: TelemetryBarProps) {
   const [nanoDrawerOpen, setNanoDrawerOpen] = useState(false);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
@@ -186,7 +184,7 @@ export function TelemetryBar({
               ? `${activeTelemetry.modelName} (${activeTelemetry.requestedMode})`
               : useSimulatedSandbox
                 ? 'Sandbox Simulation mode active (0 cloud quota spent)'
-                : 'InferenceMode.PREFER_ON_DEVICE ready'}
+                : 'Prefer On-Device ready'}
           </p>
         </div>
 
@@ -393,30 +391,6 @@ export function TelemetryBar({
               </button>
             </div>
           </div>
-        </div>
-      )}
-
-      {triageTelemetry?.fallbackReason && (
-        <div
-          className={`telemetry-banner ${
-            cloudDegradation ? 'telemetry-banner-warn' : 'telemetry-banner-sky'
-          }`}
-        >
-          <div className="telemetry-banner-copy">
-            <strong>
-              {cloudDegradation ? 'Degraded Gracefully:' : 'Routing Trace:'}
-            </strong>{' '}
-            {triageTelemetry.fallbackReason}
-          </div>
-          {cloudDegradation && !useSimulatedSandbox && (
-            <button
-              type="button"
-              className="btn-inline btn-inline-accent"
-              onClick={onEnableSandbox}
-            >
-              Switch to Sandbox Mode
-            </button>
-          )}
         </div>
       )}
     </section>

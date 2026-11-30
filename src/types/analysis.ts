@@ -176,7 +176,12 @@ export interface HybridDelta {
   combinedTokens: number;
 }
 
-export type CloudErrorKind = 'app_check_401' | 'network_or_api' | 'unknown';
+export type CloudErrorKind =
+  | 'app_check_401'
+  | 'rate_limit_rpm'
+  | 'rate_limit_rpd'
+  | 'network_or_api'
+  | 'unknown';
 
 export interface CloudDegradationInfo {
   kind: CloudErrorKind;

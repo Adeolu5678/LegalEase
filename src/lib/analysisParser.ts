@@ -356,7 +356,7 @@ const HEURISTIC_RULES: HeuristicRule[] = [
     category: 'Data Privacy & AI',
     severity: 'critical',
     pattern:
-      /(irrevocable.{0,50}license|train(?:ing)? (?:our |its )?(?:ai|machine learning|models)|perpetual.{0,50}royalty-free.{0,50}(?:use|process|analyze))/i,
+      /(train(?:ing)? (?:our |its |any )?(?:(?:ai|machine learning|ml|foundation)\s+)?models|perpetual.{0,50}royalty-free.{0,50}(?:ai|model|telemetry|prompts)|irrevocable.{0,50}license.{0,60}(?:customer data|user data|prompts|telemetry))/i,
     rationale:
       'Grants the vendor perpetual or AI-training rights over confidential prompts, documents, or user telemetry.',
     redlineProposal:
@@ -503,6 +503,162 @@ const HEURISTIC_RULES: HeuristicRule[] = [
     redlineProposal:
       'Retain attribution rights for pre-existing materials and limit moral rights waivers strictly to commissioned work-for-hire deliverables.',
     complianceFlag: 'CUAD Moral Rights Waiver'
+  },
+  {
+    id: 'h-ip-license-scope',
+    title: 'Broad Exclusive / Perpetual IP License Grant',
+    category: 'IP Ownership & Licensing',
+    severity: 'high',
+    pattern:
+      /(exclusive(?:,\s*worldwide)?(?:,\s*royalty-bearing)?\s+license|irrevocable.{0,40}license|perpetual.{0,40}(?:royalty-free|paid-up)\s+license|worldwide.{0,40}exclusive\s+right)/i,
+    rationale:
+      'Grants broad exclusive, perpetual, or irrevocable intellectual property rights that can lock up core technology across fields or territories.',
+    redlineProposal:
+      'Narrow license scope to specific licensed fields/territories, tie exclusivity to minimum diligence milestones, and clarify background IP ownership.',
+    complianceFlag: 'IP Licensing Scope'
+  },
+  {
+    id: 'h-sublicense-rights',
+    title: 'Broad Sublicensing & Subcontracting Rights',
+    category: 'Sublicense & Delegation',
+    severity: 'medium',
+    pattern:
+      /(right to grant sublicenses|sublicense(?:s)? through multiple tiers|freely sublicense|subcontract(?:ing)?\s+its\s+obligations)/i,
+    rationale:
+      'Multi-tier or unrestricted sublicensing allows the licensee to delegate rights to third parties without prior licensor approval.',
+    redlineProposal:
+      'Require prior written consent for third-party sublicenses (except affiliates), and make licensee fully liable for sublicensee compliance.',
+    complianceFlag: 'CUAD Sublicense Control'
+  },
+  {
+    id: 'h-ip-ownership-grantback',
+    title: 'IP Assignment / Improvement Grant-Back',
+    category: 'IP Ownership & Licensing',
+    severity: 'high',
+    pattern:
+      /(solely and exclusively own all (?:right|title|interest)|hereby assigns?.{0,60}(?:intellectual property|inventions|improvements)|grant[- ]back.{0,50}license|all improvements.{0,50}shall belong)/i,
+    rationale:
+      'Automatically assigns or grants back ownership of improvements, inventions, or derivative IP created during the collaboration.',
+    redlineProposal:
+      'Clarify that each party retains ownership of its sole inventions and background IP, with joint inventions owned jointly.',
+    complianceFlag: 'IP Ownership & Grant-Back'
+  },
+  {
+    id: 'h-consequential-damages',
+    title: 'Consequential Damages Waiver & Carve-Outs',
+    category: 'Limitation of Liability',
+    severity: 'high',
+    pattern:
+      /(consequential|incidental|special|punitive|indirect)\s+(?:or\s+(?:consequential|incidental|special|punitive|indirect)\s+)*damages|lost profits/i,
+    rationale:
+      'Broad consequential damages waivers or asymmetric carve-outs (e.g., for confidentiality or IP) can leave one party exposed to uncapped indirect losses.',
+    redlineProposal:
+      'Ensure consequential damages waivers are mutual and any carve-outs (IP indemnity, confidentiality) are clearly bounded.',
+    complianceFlag: 'Commercial Liability Allocation'
+  },
+  {
+    id: 'h-indemnity-general',
+    title: 'Third-Party Indemnification & Defense Control',
+    category: 'Indemnification & Liability',
+    severity: 'medium',
+    pattern:
+      /(shall indemnify,?\s*defend,?\s*(?:and\s*)?hold harmless|indemnified party.{0,60}control of the defense)/i,
+    rationale:
+      'Broad indemnification obligations without clear notice, defense-control, and settlement-consent guardrails create unpredictable third-party exposure.',
+    redlineProposal:
+      'Require prompt written notice, mutual defense-control rights, and no settlement admitting fault without the indemnified party’s consent.',
+    complianceFlag: 'Indemnification Governance'
+  },
+  {
+    id: 'h-milestone-royalty',
+    title: 'Milestone, Royalty & Non-Refundable Payment Terms',
+    category: 'Payment & Royalties',
+    severity: 'medium',
+    pattern:
+      /(milestone payment|royalty rate|net sales|non-refundable.{0,40}fee|upfront.{0,40}payment|overdue.{0,40}interest)/i,
+    rationale:
+      'Strict milestone triggers, net-sales definitions, non-refundable upfront fees, or high late-payment interest can create cash-flow and accounting disputes.',
+    redlineProposal:
+      'Define Net Sales deductions clearly, cap late-payment interest, and tie milestone payments to objective, verifiable deliverables.',
+    complianceFlag: 'Financial & Royalty Terms'
+  },
+  {
+    id: 'h-termination-convenience',
+    title: 'Unilateral Termination / Termination for Convenience',
+    category: 'Termination',
+    severity: 'high',
+    pattern:
+      /(terminate this agreement (?:at any time|for convenience|without cause)|right to terminate.{0,60}(?:days'|days)\s+(?:prior\s+)?written notice|terminate immediately upon written notice)/i,
+    rationale:
+      'Unilateral termination for convenience or short-notice termination can strand significant R&D, integration, or commercialization investments.',
+    redlineProposal:
+      'Require 90–180 days notice for convenience termination, or limit early termination to uncured material breach with wind-down protections.',
+    complianceFlag: 'Contract Continuity'
+  },
+  {
+    id: 'h-confidentiality-survival',
+    title: 'Extended Confidentiality & Non-Disclosure Obligations',
+    category: 'Confidentiality',
+    severity: 'medium',
+    pattern:
+      /(confidential information.{0,80}(?:years|perpetuity|survive termination)|shall not disclose.{0,60}confidential|compelled by law.{0,50}notify)/i,
+    rationale:
+      'Perpetual or multi-year post-termination confidentiality obligations increase long-term compliance and trade-secret tracking burdens.',
+    redlineProposal:
+      'Cap general confidentiality survival at 5–7 years post-termination (with trade secrets protected as long as they remain trade secrets).',
+    complianceFlag: 'Confidentiality & Trade Secrets'
+  },
+  {
+    id: 'h-governing-law',
+    title: 'Governing Law & Exclusive Jurisdiction',
+    category: 'Governing Law & Venue',
+    severity: 'low',
+    pattern:
+      /(governed by and construed in accordance with the laws of|exclusive jurisdiction of the (?:state|federal) courts)/i,
+    rationale:
+      'Locking in a counterparty-favorable governing law and exclusive court venue increases litigation cost and home-court disadvantage.',
+    redlineProposal:
+      'Confirm governing law and venue are neutral or acceptable to legal counsel.',
+    complianceFlag: 'Jurisdiction & Venue'
+  },
+  {
+    id: 'h-warranty-disclaimer',
+    title: 'Broad "AS IS" Warranty Disclaimer',
+    category: 'Warranties & Disclaimers',
+    severity: 'medium',
+    pattern:
+      /(as is|without warranty of any kind|disclaims? all warranties|implied warranties of merchantability|fitness for a particular purpose)/i,
+    rationale:
+      'Disclaiming all express and implied warranties shifts quality, title, and non-infringement risk entirely onto the licensee.',
+    redlineProposal:
+      'Carve out express representations regarding authority, title to licensed IP, and absence of known third-party infringement.',
+    complianceFlag: 'Warranty Risk Allocation'
+  },
+  {
+    id: 'h-diligence-efforts',
+    title: 'Commercially Reasonable Efforts / Diligence Covenant',
+    category: 'Diligence & Performance',
+    severity: 'medium',
+    pattern:
+      /(commercially reasonable efforts|diligently develop|best efforts)/i,
+    rationale:
+      'Vague diligence standards ("best efforts" or undefined "commercially reasonable efforts") frequently spark disputes over commercialization pace.',
+    redlineProposal:
+      'Define "Commercially Reasonable Efforts" objectively by reference to comparable industry products and stage of development.',
+    complianceFlag: 'Performance & Diligence'
+  },
+  {
+    id: 'h-audit-general',
+    title: 'Financial & Royalty Audit Rights',
+    category: 'Audit & Compliance',
+    severity: 'low',
+    pattern:
+      /(right to (?:audit|inspect).{0,60}(?:books|records|accounts)|independent certified public accountant)/i,
+    rationale:
+      'Audit clauses without frequency caps, confidentiality bindings, and clear underpayment thresholds can disrupt finance operations.',
+    redlineProposal:
+      'Limit audits to once per calendar year during normal business hours with 30 days notice, by a mutually acceptable CPA under NDA.',
+    complianceFlag: 'Financial Audit Controls'
   }
 ];
 
@@ -543,18 +699,24 @@ export function analyzeDocumentHeuristically(
       ? rule.pattern.flags
       : `${rule.pattern.flags}g`;
     const pattern = new RegExp(rule.pattern.source, flags);
+    const seenExcerpts = new Set<string>();
     let match: RegExpExecArray | null;
     let ruleMatches = 0;
 
     while (
       (match = pattern.exec(redactedText)) !== null &&
-      ruleMatches < 3
+      ruleMatches < 6
     ) {
       if (match[0].length === 0) {
         pattern.lastIndex += 1;
         continue;
       }
       const excerpt = extractSentenceExcerpt(redactedText, match.index);
+      const excerptKey = excerpt.toLowerCase().slice(0, 90);
+      if (seenExcerpts.has(excerptKey)) {
+        continue;
+      }
+      seenExcerpts.add(excerptKey);
       const excerptLower = excerpt.toLowerCase();
       const prefixWindow = redactedText
         .slice(Math.max(0, match.index - 40), match.index)

@@ -1,6 +1,7 @@
 import { analyzeDocumentHeuristically } from '../src/lib/analysisParser';
 import { initializeFirebaseServices, readFirebaseEnvConfig } from '../src/lib/firebaseClient';
 import { redactSensitiveData } from '../src/lib/piiRedactor';
+import { formatDateWithPreference } from '../src/lib/privateProfile';
 import { extractTransparentSignature } from '../src/lib/signatureProcessor';
 import type { ClauseSeverity, DocumentAnalysisResult, RiskClause } from '../src/types/analysis';
 
@@ -15,7 +16,7 @@ const REPORT_HISTORY_STORAGE_KEY = 'legalease_report_history';
 const COMPANION_HISTORY_STORAGE_KEY = 'legalease_companion_history';
 const DEVICE_ID_STORAGE_KEY = 'legalease_device_id';
 const PRIVATE_PROFILE_STORAGE_KEY = 'legalease_private_profile';
-const MAX_HISTORY_ITEMS = 25;
+const MAX_HISTORY_ITEMS = 200;
 const EDGE_MARGIN = 12;
 const LEGAL_KEYWORDS = /\b(terms|privacy|agreement|contract|msa|dpa|legal)\b/i;
 const LEGAL_SIGNALS_GLOBAL = /\b(indemnify|liability|arbitration|confidential|warranty|termination|governing law|intellectual property|auto-renew|hereby|terms|privacy|agreement|contract)\b/gi;
@@ -66,6 +67,7 @@ interface PrivateProfile {
   email: string;
   phone: string;
   address: string;
+  dateFormat?: 'YYYY-MM-DD' | 'MM/DD/YYYY' | 'DD/MM/YYYY' | 'DD MMM YYYY';
 }
 
 interface BadgePosition {
@@ -107,6 +109,7 @@ interface ContentState {
   reportHistory: ReportHistoryItem[];
   companionHistory: CompanionHistoryItem[];
   selectedCompanionHistory: CompanionHistoryItem | null;
+  selectedReportHistory: ReportHistoryItem | null;
   isScanning: boolean;
   hasScanned: boolean;
   isEditableContext: boolean;
@@ -190,6 +193,8 @@ const companionState: CompanionState = {
 };
 
 let companionDebounceTimer: number | null = null;
+let badgeManuallyShown = false;
+let badgeManuallyHidden = false;
 
 const state: ContentState = {
   isOpen: false,
@@ -200,6 +205,7 @@ const state: ContentState = {
   reportHistory: [],
   companionHistory: [],
   selectedCompanionHistory: null,
+  selectedReportHistory: null,
   isScanning: false,
   hasScanned: false,
   isEditableContext: false,
@@ -228,7 +234,8 @@ const state: ContentState = {
     role: '',
     email: '',
     phone: '',
-    address: ''
+    address: '',
+    dateFormat: 'DD MMM YYYY'
   },
   signatureDataUrl: null
 };
@@ -433,6 +440,18 @@ function highlightClauseInDom(
   }
 
   return false;
+}
+
+function isDraftClarifyingQuestion(text: string): boolean {
+  const trimmed = text.trim();
+  if (!trimmed || !trimmed.includes('?')) return false;
+  const hasContractStructure =
+    /\b(AGREEMENT|CONTRACT|WHEREAS|IN WITNESS WHEREOF|SECTION \d+|ARTICLE \d+|1\.\s+[A-Z])/i.test(trimmed);
+  if (hasContractStructure && trimmed.length > 350) return false;
+  return (
+    trimmed.endsWith('?') ||
+    /\b(clarify|confirm|specify|let me know|need a few details|before i draft|questions?)\b/i.test(trimmed)
+  );
 }
 
 function attachStrictScrollLock(el: HTMLElement | null): void {
@@ -676,7 +695,6 @@ function getShadowStyles(): string {
 .le-drawer.le-animate-in {
   animation: lePopIn 180ms cubic-bezier(0.16, 1, 0.3, 1);
 }
-.le-btn-settings,
 .le-btn-back {
   background: #F4F3EF;
   color: #111111;
@@ -687,9 +705,57 @@ function getShadowStyles(): string {
   font-weight: 600;
   cursor: pointer;
 }
-.le-btn-settings:hover,
 .le-btn-back:hover {
   background: #E8E6E0;
+}
+.le-select {
+  width: 100%;
+  box-sizing: border-box;
+  border: 1px solid #D1CEC6;
+  border-radius: 8px;
+  padding: 7px 10px;
+  font-size: 0.9em;
+  font-family: inherit;
+  color: #111111;
+  background: #FFFFFF;
+  cursor: pointer;
+}
+.le-select:focus {
+  outline: none;
+  border-color: #0b4f3b;
+  box-shadow: 0 0 0 2px rgba(11, 79, 59, 0.14);
+}
+.le-field-label {
+  display: block;
+  font-size: 0.78em;
+  font-weight: 600;
+  color: #4B5563;
+  margin-bottom: 4px;
+}
+.le-history-back-row {
+  padding: 10px 12px 4px;
+  display: flex;
+}
+.le-btn-history-back {
+  width: fit-content;
+  align-self: flex-start;
+}
+.le-drawer-footer {
+  padding: 6px 12px 10px;
+  border-top: 1px solid #ECEAE4;
+  display: flex;
+  justify-content: flex-end;
+  background: #FAF9F6;
+}
+.le-web-link {
+  font-size: 0.78em;
+  color: #5C5952;
+  text-decoration: none;
+  font-weight: 500;
+}
+.le-web-link:hover {
+  color: #111111;
+  text-decoration: underline;
 }
 .le-settings {
   display: flex;
@@ -874,24 +940,13 @@ function getShadowStyles(): string {
 .le-btn-scan:hover {
   background: #083D2D;
 }
-.le-btn-close {
+.le-btn-close,
+.le-btn-history,
+.le-btn-settings {
   background: #FAF9F6;
   color: #374151;
   border: 1px solid #E4E2DC;
   border-radius: 8px;
-  width: 28px;
-  height: 28px;
-  font-size: 1.08em;
-  cursor: pointer;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-}
-.le-btn-history {
-  background: #FAF9F6;
-  color: #374151;
-  border: 1px solid #E4E2DC;
-  border-radius: 9999px;
   width: 28px;
   height: 28px;
   padding: 0;
@@ -899,16 +954,24 @@ function getShadowStyles(): string {
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  font-size: 0.95em;
+  line-height: 1;
 }
-.le-btn-history:hover {
+.le-btn-close {
+  font-size: 1.08em;
+}
+.le-btn-close:hover,
+.le-btn-history:hover,
+.le-btn-settings:hover {
   background: #E9F3EE;
   color: #0B4F3A;
   border-color: #B9D8CA;
 }
-.le-btn-history.active {
-  background: #0B4F3A;
-  color: #FFFFFF;
-  border-color: #0B4F3A;
+.le-btn-history.active,
+.le-btn-settings.active {
+  background: #0b4f3b;
+  color: #ffffff;
+  border-color: #0b4f3b;
 }
 .le-history-tabs {
   display: flex;
@@ -973,6 +1036,8 @@ function getShadowStyles(): string {
   display: inline-flex;
   align-items: center;
   gap: 6px;
+  width: fit-content;
+  align-self: flex-start;
   border: 1px solid #E5E7EB;
   background: #FFFFFF;
   color: #111111;
@@ -985,6 +1050,28 @@ function getShadowStyles(): string {
 }
 .le-btn-back-history:hover {
   background: #F3F4F6;
+}
+.le-btn-jump-conversation,
+.le-btn-open-site {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  width: fit-content;
+  align-self: flex-start;
+  border: 1px solid #111111;
+  background: #111111;
+  color: #FFFFFF;
+  border-radius: 8px;
+  padding: 7px 12px;
+  font-size: 0.82em;
+  font-weight: 600;
+  cursor: pointer;
+  margin-top: 10px;
+}
+.le-btn-jump-conversation:hover,
+.le-btn-open-site:hover {
+  background: #27272A;
 }
 .le-history-quote {
   font-size: 0.8em;
@@ -1221,10 +1308,13 @@ function getShadowStyles(): string {
   font-weight: 600;
   color: #374151;
 }
+.le-draft-preview-wrap {
+  position: relative;
+}
 .le-draft-preview {
   max-height: 220px;
   overflow-y: auto;
-  padding: 10px 12px;
+  padding: 10px 36px 10px 12px;
   background: #FAF9F6;
   border: 1px solid #E4E2DC;
   border-radius: 10px;
@@ -1232,6 +1322,35 @@ function getShadowStyles(): string {
   line-height: 1.5;
   color: #1F2937;
   white-space: pre-wrap;
+}
+.le-draft-copy {
+  position: absolute;
+  right: 8px;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 1px solid #E4E2DC;
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.92);
+  color: #4B5563;
+  font-size: 11px;
+  line-height: 1;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 2;
+}
+.le-draft-copy:hover {
+  background: #FFFFFF;
+  color: #0B4F3A;
+  border-color: #C7D2CC;
+}
+.le-draft-copy.top {
+  top: 8px;
+}
+.le-draft-copy.bottom {
+  bottom: 8px;
 }
 @keyframes leShimmer {
   0% { background-position: 200% 0; }
@@ -1351,6 +1470,11 @@ function getShadowStyles(): string {
   display: flex;
   flex-direction: column;
   gap: 6px;
+}
+.le-companion-body .le-draft-preview {
+  max-height: none;
+  overflow-y: visible;
+  padding: 10px 12px;
 }
 .le-draft-submit {
   width: 28px;
@@ -1539,31 +1663,114 @@ function hasFillablePageForms(): boolean {
   return getFillablePageFields().length >= 2;
 }
 
+type FormFieldKind =
+  | 'signature'
+  | 'date'
+  | 'name'
+  | 'email'
+  | 'phone'
+  | 'company'
+  | 'title'
+  | 'address';
+
+const FIELD_SIGNATURE_RE =
+  /\b(?:authorized\s+signature|customer\s+signature|client\s+signature|signature|signed\s+by|sign\s+here)\b/i;
+const FIELD_DATE_RE = /\b(?:date\s+signed|dated|date)\b/i;
+const FIELD_NAME_RE = /\b(?:printed\s+name|print\s+name|full[_\s-]?name|name)\b/i;
+const FIELD_EMAIL_RE = /\b(?:e-?mail\s+address|e-?mail)\b/i;
+const FIELD_PHONE_RE = /\b(?:telephone|phone\s*(?:number|no\.?)?|tel\.?|mobile|cell\s*(?:phone|number)?)\b/i;
+const FIELD_COMPANY_RE = /\b(?:company\s*(?:name)?|organization|organisation|org|entity|firm|business\s+name)\b/i;
+const FIELD_TITLE_RE = /\b(?:job\s+title|title|role|position|capacity)\b/i;
+const FIELD_ADDRESS_RE = /\b(?:street\s+address|mailing\s+address|billing\s+address|address|street|location)\b/i;
+
+function getElementLabelText(el: HTMLInputElement | HTMLTextAreaElement): string {
+  if (el.id) {
+    const escapedId = typeof CSS !== 'undefined' && CSS.escape ? CSS.escape(el.id) : el.id.replace(/"/g, '\\"');
+    const explicitLabel = document.querySelector<HTMLLabelElement>(`label[for="${escapedId}"]`);
+    if (explicitLabel?.textContent) return explicitLabel.textContent.trim();
+  }
+  const parentLabel = el.closest('label');
+  if (parentLabel?.textContent) return parentLabel.textContent.trim();
+  return '';
+}
+
+function classifyFormFieldKind(el: HTMLInputElement | HTMLTextAreaElement): FormFieldKind | null {
+  if (el instanceof HTMLInputElement) {
+    const inputType = (el.type || 'text').toLowerCase();
+    if (inputType === 'email') return 'email';
+    if (inputType === 'tel') return 'phone';
+    if (inputType === 'date') return 'date';
+  }
+
+  const labelText = getElementLabelText(el);
+  const candidates = [
+    labelText,
+    el.getAttribute('aria-label') || '',
+    el.placeholder || '',
+    el.name || '',
+    el.id || ''
+  ];
+
+  for (const raw of candidates) {
+    const trimmed = raw.trim();
+    if (!trimmed || trimmed.length > 80) continue;
+    // Avoid prose false positives: long multi-word sentences without colon/blank-line
+    if (!trimmed.includes(':') && !/[_.\-]{3,}/.test(trimmed) && trimmed.split(/\s+/).length > 5) {
+      continue;
+    }
+
+    if (FIELD_SIGNATURE_RE.test(trimmed)) return 'signature';
+    if (FIELD_EMAIL_RE.test(trimmed)) return 'email';
+    if (FIELD_PHONE_RE.test(trimmed)) return 'phone';
+    if (FIELD_COMPANY_RE.test(trimmed)) return 'company';
+    if (FIELD_TITLE_RE.test(trimmed)) return 'title';
+    if (FIELD_ADDRESS_RE.test(trimmed)) return 'address';
+    if (FIELD_DATE_RE.test(trimmed)) return 'date';
+    if (FIELD_NAME_RE.test(trimmed)) return 'name';
+  }
+
+  return null;
+}
+
 function autoFillPageForms(profile: PrivateProfile): number {
   let filled = 0;
+  const now = new Date();
+  const formattedDate = formatDateWithPreference(now, profile.dateFormat ?? 'DD MMM YYYY');
+  const isoDate = formatDateWithPreference(now, 'YYYY-MM-DD');
+
   for (const el of getFillablePageFields()) {
-    const hint = [
-      el.name || '',
-      el.id || '',
-      el.placeholder || '',
-      el.getAttribute('aria-label') || ''
-    ]
-      .join(' ')
-      .toLowerCase();
+    // Skip already-filled fields
+    if (el.value.trim().length > 0) continue;
+
+    const kind = classifyFormFieldKind(el);
+    if (!kind) continue;
 
     let value = '';
-    if (/\b(e-?mail)\b/.test(hint)) {
-      value = profile.email;
-    } else if (/\b(phone|tel|mobile)\b/.test(hint)) {
-      value = profile.phone;
-    } else if (/\b(company|organization|org|entity)\b/.test(hint)) {
-      value = profile.company;
-    } else if (/\b(role|title|position)\b/.test(hint)) {
-      value = profile.role;
-    } else if (/\b(address|street|location)\b/.test(hint)) {
-      value = profile.address;
-    } else if (/\b(full[_\s-]?name|name)\b/.test(hint)) {
-      value = profile.fullName;
+    switch (kind) {
+      case 'signature':
+        value = profile.fullName;
+        break;
+      case 'date':
+        value = el instanceof HTMLInputElement && el.type.toLowerCase() === 'date' ? isoDate : formattedDate;
+        break;
+      case 'name':
+        value = profile.fullName;
+        break;
+      case 'email':
+        value = profile.email;
+        break;
+      case 'phone':
+        value = profile.phone;
+        break;
+      case 'company':
+        value = profile.company;
+        break;
+      case 'title':
+        value = profile.role;
+        break;
+      case 'address':
+        value = profile.address;
+        break;
     }
 
     if (value.trim()) {
@@ -1588,13 +1795,18 @@ function saveBadgePos(pos: BadgePosition): void {
 }
 
 function render(shadow: ShadowRoot): void {
+  const prevBodyScrollTop = shadow.querySelector<HTMLElement>('.le-body')?.scrollTop ?? 0;
   const logoUrl = chrome.runtime.getURL('icons/legalease-logo.jpg');
   const flagCount = state.analysis?.clauses.length ?? 0;
   const riskScore = state.analysis?.overallRiskScore ?? 0;
 
   if (!state.isOpen) {
     wasDrawerOpen = false;
-    const showFab = (flagCount > 0 || isLegalPage()) && !draftState.isBarOpen && !companionState.isActive;
+    const showFab =
+      !badgeManuallyHidden &&
+      (flagCount > 0 || isLegalPage() || badgeManuallyShown) &&
+      !draftState.isBarOpen &&
+      !companionState.isActive;
     shadow.innerHTML = `
       <style>${getShadowStyles()}</style>
       ${showFab ? `<button class="le-fab${state.isScanning ? ' is-scanning' : ''}" type="button" title="Open LegalEase Audit" style="${getFabStyle(state.badgePos)}">
@@ -1686,10 +1898,8 @@ function render(shadow: ShadowRoot): void {
           return;
         }
         syncContextUrl();
-        if (!state.settings.autoScan && !hasScannedCurrentContext) {
-          if (!state.isScanning) {
-            runLocalScan(shadow);
-          }
+        if (!state.settings.autoScan && !hasScannedCurrentContext && !state.isScanning) {
+          runLocalScan(shadow);
           return;
         }
         state.isOpen = true;
@@ -1716,51 +1926,54 @@ function render(shadow: ShadowRoot): void {
     return;
   }
 
-  const cardsHtml =
-    state.analysis && state.analysis.clauses.length > 0
-      ? state.analysis.clauses
-          .map((clause: RiskClause) => {
-            const expanded = state.expandedClauseId === clause.id;
-            const sevColor = getSeverityColor(clause.severity);
-            return `
-              <div class="le-card" data-card-id="${escapeHtml(clause.id)}">
-                <button class="le-card-head" type="button" data-toggle-id="${escapeHtml(clause.id)}"${!expanded ? ' data-tooltip="Click to view full explanation &amp; fix"' : ''}>
-                  <span class="le-card-title">${escapeHtml(clause.title)}</span>
-                  <span class="le-sev" style="background:${sevColor};">${escapeHtml(getSeverityLabel(clause.severity))}</span>
-                </button>
+  const renderClauseCardsHtml = (clauses: RiskClause[], isEditable: boolean): string =>
+    clauses
+      .map((clause: RiskClause) => {
+        const expanded = state.expandedClauseId === clause.id;
+        const sevColor = getSeverityColor(clause.severity);
+        return `
+          <div class="le-card" data-card-id="${escapeHtml(clause.id)}">
+            <button class="le-card-head" type="button" data-toggle-id="${escapeHtml(clause.id)}"${!expanded ? ' data-tooltip="Click to view full explanation &amp; fix"' : ''}>
+              <span class="le-card-title">${escapeHtml(clause.title)}</span>
+              <span class="le-sev" style="background:${sevColor};">${escapeHtml(getSeverityLabel(clause.severity))}</span>
+            </button>
+            ${
+              expanded
+                ? `
+              <div class="le-card-body">
+                <p>${escapeHtml(clause.rationale)}</p>
                 ${
-                  expanded
+                  clause.excerpt
+                    ? `<div class="le-excerpt">${escapeHtml(clause.excerpt)}</div>`
+                    : ''
+                }
+                ${
+                  clause.redlineProposal
+                    ? `<p><strong>Redline:</strong> ${escapeHtml(clause.redlineProposal)}</p>`
+                    : ''
+                }
+                ${
+                  isEditable
                     ? `
-                  <div class="le-card-body">
-                    <p>${escapeHtml(clause.rationale)}</p>
-                    ${
-                      clause.excerpt
-                        ? `<div class="le-excerpt">${escapeHtml(clause.excerpt)}</div>`
-                        : ''
-                    }
-                    ${
-                      clause.redlineProposal
-                        ? `<p><strong>Redline:</strong> ${escapeHtml(clause.redlineProposal)}</p>`
-                        : ''
-                    }
-                    ${
-                      state.isEditableContext
-                        ? `
-                      <div class="le-card-actions">
-                        <button class="le-btn-apply" type="button" data-apply-id="${escapeHtml(clause.id)}">✓ Apply Fix</button>
-                        <button class="le-btn-dismiss" type="button" data-dismiss-id="${escapeHtml(clause.id)}">✕ Dismiss</button>
-                      </div>
-                    `
-                        : ''
-                    }
+                  <div class="le-card-actions">
+                    <button class="le-btn-apply" type="button" data-apply-id="${escapeHtml(clause.id)}">✓ Apply Fix</button>
+                    <button class="le-btn-dismiss" type="button" data-dismiss-id="${escapeHtml(clause.id)}">✕ Dismiss</button>
                   </div>
                 `
                     : ''
                 }
               </div>
-            `;
-          })
-          .join('')
+            `
+                : ''
+            }
+          </div>
+        `;
+      })
+      .join('');
+
+  const cardsHtml =
+    state.analysis && state.analysis.clauses.length > 0
+      ? renderClauseCardsHtml(state.analysis.clauses, state.isEditableContext)
       : `
         <div class="le-empty">
           ${
@@ -1875,6 +2088,15 @@ function render(shadow: ShadowRoot): void {
         <input class="le-input" id="le-profile-email" type="email" placeholder="Email" value="${escapeHtml(state.privateProfile.email)}" />
         <input class="le-input" id="le-profile-phone" type="tel" placeholder="Phone" value="${escapeHtml(state.privateProfile.phone)}" />
         <input class="le-input" id="le-profile-address" type="text" placeholder="Address" value="${escapeHtml(state.privateProfile.address)}" />
+        <div style="margin-top:4px;">
+          <label class="le-field-label" for="le-profile-date-format">Date format</label>
+          <select class="le-select" id="le-profile-date-format" aria-label="Date format" title="Date format">
+            <option value="DD MMM YYYY"${(state.privateProfile.dateFormat ?? 'DD MMM YYYY') === 'DD MMM YYYY' ? ' selected' : ''}>DD MMM YYYY (e.g. 29 Nov 2026)</option>
+            <option value="YYYY-MM-DD"${state.privateProfile.dateFormat === 'YYYY-MM-DD' ? ' selected' : ''}>YYYY-MM-DD (e.g. 2026-11-29)</option>
+            <option value="MM/DD/YYYY"${state.privateProfile.dateFormat === 'MM/DD/YYYY' ? ' selected' : ''}>MM/DD/YYYY (e.g. 11/29/2026)</option>
+            <option value="DD/MM/YYYY"${state.privateProfile.dateFormat === 'DD/MM/YYYY' ? ' selected' : ''}>DD/MM/YYYY (e.g. 29/11/2026)</option>
+          </select>
+        </div>
         <div style="display:flex;align-items:center;gap:6px;margin-top:4px;">
           <input id="le-signature-file" type="file" accept="image/*" style="display:none;" />
           <button class="le-btn-scan" id="le-btn-upload-sig" type="button" style="flex:1;">Upload Signature (Auto-Strip Background)</button>
@@ -1899,8 +2121,8 @@ function render(shadow: ShadowRoot): void {
           ${state.signatureDataUrl ? '<button class="le-btn-scan le-btn-copy-sig" type="button" title="Copy transparent PNG signature to clipboard">Copy Signature</button>' : ''}
           ${
             (state.analysis?.clauses?.length ?? 0) > 0 || state.analysis !== null
-              ? `<button class="le-btn-scan le-btn-scan-refresh" type="button" data-tooltip="Run another scan" aria-label="Run another scan" style="width:28px;height:28px;padding:0;border-radius:9999px;display:inline-flex;align-items:center;justify-content:center;font-size:1.05em;">${state.isScanning ? '…' : '↻'}</button>`
-              : `<button class="le-btn-scan" type="button">${state.isScanning ? 'Scanning...' : 'Scan Page'}</button>`
+              ? `<button class="le-btn-scan le-btn-scan-refresh" type="button" title="Scan page" aria-label="Scan page" style="width:28px;height:28px;padding:0;border-radius:9999px;display:inline-flex;align-items:center;justify-content:center;font-size:1.05em;">${state.isScanning ? '…' : '↻'}</button>`
+              : `<button class="le-btn-scan" type="button" title="Scan page">${state.isScanning ? 'Scanning...' : 'Scan Page'}</button>`
           }
           <button class="le-btn-history${state.historyOpen ? ' active' : ''}" type="button" aria-label="History" title="History">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -1909,8 +2131,8 @@ function render(shadow: ShadowRoot): void {
               <path d="M12 7v5l3 2" />
             </svg>
           </button>
-          <button class="le-btn-settings" type="button" aria-label="Settings" title="Settings">⚙</button>
-          <button class="le-btn-close" type="button" aria-label="Close">×</button>
+          <button class="le-btn-settings${state.settingsOpen ? ' active' : ''}" type="button" aria-label="Settings" title="Settings">⚙</button>
+          <button class="le-btn-close" type="button" aria-label="Close" title="Close">×</button>
         </div>
       </div>
       ${
@@ -1925,10 +2147,33 @@ function render(shadow: ShadowRoot): void {
         <button class="le-history-tab${state.historyTab === 'companion' ? ' active' : ''}" type="button" data-history-tab="companion">Companion (${state.companionHistory.length})</button>
       </div>
       <div class="le-body">
+        ${
+          state.selectedReportHistory || state.selectedCompanionHistory
+            ? '<button class="le-btn-back-history" type="button">← Back to History</button>'
+            : '<button class="le-btn-back le-btn-history-back" type="button">← Back</button>'
+        }
         <div class="le-history-list">
           ${
             state.historyTab === 'reports'
-              ? state.reportHistory.length === 0
+              ? state.selectedReportHistory
+                ? `
+                  <div class="le-score-bar" style="border-radius:10px;border:1px solid #E4E2DC;margin-bottom:4px;">
+                    <div>
+                      <div class="le-score-label">Risk Score</div>
+                      <div class="le-score-value">${state.selectedReportHistory.riskScore}/100</div>
+                    </div>
+                    <div class="le-meta-pills">
+                      <span class="le-pill">${state.selectedReportHistory.flags.length} ${state.selectedReportHistory.flags.length === 1 ? 'flag' : 'flags'}</span>
+                    </div>
+                  </div>
+                  <div class="le-history-item-meta" style="margin-bottom:6px;">${escapeHtml(state.selectedReportHistory.pageTitle)} · ${escapeHtml(new Date(state.selectedReportHistory.scannedAt).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }))} · ${escapeHtml(state.selectedReportHistory.url)}</div>
+                  ${
+                    state.selectedReportHistory.flags.length === 0
+                      ? '<div class="le-empty">No flagged clauses in this report.</div>'
+                      : renderClauseCardsHtml(state.selectedReportHistory.flags, false)
+                  }
+                  <button class="le-btn-open-site" type="button">Open ↗</button>`
+                : state.reportHistory.length === 0
                 ? '<div class="le-empty">No saved page reports yet.</div>'
                 : state.reportHistory
                     .map(
@@ -1944,16 +2189,16 @@ function render(shadow: ShadowRoot): void {
                     .join('')
               : state.selectedCompanionHistory
                 ? `
-                  <button class="le-btn-back-history" type="button">← Back to History</button>
                   <div class="le-history-quote">"${escapeHtml(state.selectedCompanionHistory.selectedText)}"</div>
                   <div class="le-history-thread">
                     ${state.selectedCompanionHistory.messages
                       .map(
                         (msg) => `
-                      <div class="le-history-bubble ${msg.role === 'user' ? 'user' : 'assistant'}">${escapeHtml(msg.text)}</div>`
+                      <div class="le-history-bubble ${msg.role === 'user' ? 'user' : 'assistant'}">${formatCompanionText(msg.text)}</div>`
                       )
                       .join('')}
-                  </div>`
+                  </div>
+                  <button class="le-btn-jump-conversation" type="button">Jump to Conversation</button>`
                 : state.companionHistory.length === 0
                 ? '<div class="le-empty">No saved Companion threads yet.</div>'
                 : state.companionHistory
@@ -1962,7 +2207,7 @@ function render(shadow: ShadowRoot): void {
                   <button class="le-history-item" type="button" data-companion-id="${escapeHtml(item.id)}">
                     <div class="le-history-item-top">
                       <span>${escapeHtml(item.pageTitle)}</span>
-                      <span class="le-pill">${item.messages.length} msgs</span>
+                      <span class="le-pill">${item.messages.length} ${item.messages.length === 1 ? 'msg' : 'msgs'}</span>
                     </div>
                     <div class="le-history-item-meta">${escapeHtml(new Date(item.updatedAt).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }))} · ${escapeHtml(item.selectedText.slice(0, 90))}</div>
                   </button>`
@@ -1992,6 +2237,9 @@ function render(shadow: ShadowRoot): void {
         ${cardsHtml}
       </div>`
       }
+      <div class="le-drawer-footer">
+        <a class="le-web-link" href="https://build-hybrid-ai.vercel.app" target="_blank" rel="noopener noreferrer">Scan PDF / Sign on Web ↗</a>
+      </div>
     </div>
   `;
 
@@ -2005,6 +2253,7 @@ function render(shadow: ShadowRoot): void {
   shadow.querySelector('.le-btn-history')?.addEventListener('click', async () => {
     state.historyOpen = !state.historyOpen;
     state.selectedCompanionHistory = null;
+    state.selectedReportHistory = null;
     if (state.historyOpen) {
       state.settingsOpen = false;
       try {
@@ -2039,6 +2288,8 @@ function render(shadow: ShadowRoot): void {
       const tab = tabBtn.getAttribute('data-history-tab');
       if (tab === 'reports' || tab === 'companion') {
         state.historyTab = tab;
+        state.selectedCompanionHistory = null;
+        state.selectedReportHistory = null;
         render(shadow);
         if (state.settings.privateProfileEnabled && !companionState.isActive) {
           const sel = window.getSelection();
@@ -2061,21 +2312,61 @@ function render(shadow: ShadowRoot): void {
       const id = btn.getAttribute('data-report-id');
       const found = state.reportHistory.find((entry) => entry.id === id);
       if (!found) return;
-      state.analysis = {
-        documentType: 'Saved Report',
-        overallRiskScore: found.riskScore,
-        riskPosture: (found.riskLabel as DocumentAnalysisResult['riskPosture']) || 'Moderate',
-        executiveSummary: `Loaded saved report for ${found.pageTitle} (${found.url})`,
-        clauses: found.flags,
-        crossClauseFindings: [],
-        complianceFlags: []
-      };
-      state.redactedCount = found.redactedCount;
-      state.hasScanned = true;
-      state.expandedClauseId = found.flags[0]?.id ?? null;
-      state.historyOpen = false;
+      state.selectedReportHistory = found;
       render(shadow);
     });
+  });
+
+  shadow.querySelector('.le-btn-open-site')?.addEventListener('click', () => {
+    const url = state.selectedReportHistory?.url;
+    if (!url) return;
+    const rt = chrome.runtime as unknown as { sendMessage?: (msg: unknown) => Promise<unknown> };
+    if (rt?.sendMessage) {
+      rt.sendMessage({ type: 'LEGALEASE_OPEN_OR_FOCUS_TAB', url }).catch(() => {
+        window.open(url, '_blank', 'noopener,noreferrer');
+      });
+    } else {
+      window.open(url, '_blank', 'noopener,noreferrer');
+    }
+  });
+
+  shadow.querySelector('.le-btn-jump-conversation')?.addEventListener('click', async () => {
+    const item = state.selectedCompanionHistory;
+    if (!item) return;
+    const normalizeUrl = (u: string) => u.split('#')[0].replace(/\/$/, '');
+    if (!item.url || normalizeUrl(window.location.href) === normalizeUrl(item.url)) {
+      state.isOpen = false;
+      state.historyOpen = false;
+      state.selectedCompanionHistory = null;
+      render(shadow);
+      resumeCompanionConversation(shadow, item);
+      return;
+    }
+    try {
+      await chrome.storage?.local?.set({
+        legalease_pending_companion_jump: {
+          url: item.url,
+          selectedText: item.selectedText,
+          messages: item.messages,
+          historyId: item.id,
+          createdAt: Date.now(),
+        },
+      });
+    } catch {
+      // Ignore storage errors
+    }
+    const rt = chrome.runtime as unknown as { sendMessage?: (msg: unknown) => Promise<unknown> };
+    if (rt?.sendMessage) {
+      rt.sendMessage({
+        type: 'LEGALEASE_OPEN_OR_FOCUS_TAB',
+        url: item.url,
+        resumeCompanion: true,
+      }).catch(() => {
+        window.open(item.url, '_blank', 'noopener,noreferrer');
+      });
+    } else {
+      window.open(item.url, '_blank', 'noopener,noreferrer');
+    }
   });
 
   shadow.querySelectorAll<HTMLButtonElement>('[data-companion-id]').forEach((btn) => {
@@ -2090,10 +2381,22 @@ function render(shadow: ShadowRoot): void {
 
   shadow.querySelector('.le-btn-back-history')?.addEventListener('click', () => {
     state.selectedCompanionHistory = null;
+    state.selectedReportHistory = null;
     render(shadow);
   });
 
-  attachStrictScrollLock(shadow.querySelector<HTMLElement>('.le-body'));
+  shadow.querySelector('.le-btn-history-back')?.addEventListener('click', () => {
+    state.historyOpen = false;
+    state.selectedCompanionHistory = null;
+    state.selectedReportHistory = null;
+    render(shadow);
+  });
+
+  const bodyEl = shadow.querySelector<HTMLElement>('.le-body');
+  if (bodyEl && prevBodyScrollTop > 0) {
+    bodyEl.scrollTop = prevBodyScrollTop;
+  }
+  attachStrictScrollLock(bodyEl);
 
   shadow.querySelector('.le-btn-back')?.addEventListener('click', () => {
     state.settingsOpen = false;
@@ -2176,6 +2479,10 @@ function render(shadow: ShadowRoot): void {
   bindProfileInput('#le-profile-email', 'email');
   bindProfileInput('#le-profile-phone', 'phone');
   bindProfileInput('#le-profile-address', 'address');
+  shadow.querySelector<HTMLSelectElement>('#le-profile-date-format')?.addEventListener('change', (e) => {
+    const val = (e.target as HTMLSelectElement).value as PrivateProfile['dateFormat'];
+    savePrivateProfile({ ...state.privateProfile, dateFormat: val || 'DD MMM YYYY' });
+  });
 
   shadow.querySelector('#le-btn-manage-profile')?.addEventListener('click', async () => {
     if (!(await ensureProfileUnlocked(shadow))) return;
@@ -2192,7 +2499,7 @@ function render(shadow: ShadowRoot): void {
   });
 
   shadow.querySelector('.le-btn-fill-form')?.addEventListener('click', async () => {
-    if (!(await ensureProfileUnlocked(shadow))) return;
+    if (!(await authenticateProfileOneShot(shadow))) return;
     autoFillPageForms(state.privateProfile);
   });
 
@@ -2223,7 +2530,7 @@ function render(shadow: ShadowRoot): void {
 
   shadow.querySelector('.le-btn-copy-sig')?.addEventListener('click', async () => {
     if (!state.signatureDataUrl) return;
-    if (!(await ensureProfileUnlocked(shadow))) return;
+    if (!(await authenticateProfileOneShot(shadow))) return;
     try {
       const res = await fetch(state.signatureDataUrl);
       const blob = await res.blob();
@@ -2670,9 +2977,16 @@ async function verifyOrSetupProfileLock(): Promise<boolean> {
       }
     }
 
+    const nextLock = credentialId ? { pinHash, credentialId } : { pinHash };
     await chrome.storage?.local?.set({
-      legalease_profile_lock: credentialId ? { pinHash, credentialId } : { pinHash },
+      legalease_profile_lock: nextLock,
     });
+    if (isTrustedWebAppOrigin(window.location.origin)) {
+      window.postMessage(
+        { type: 'LEGALEASE_SYNC_PROFILE_RESPONSE', lock: nextLock },
+        window.location.origin
+      );
+    }
     isProfileUnlocked = true;
     return true;
   } catch {
@@ -2685,6 +2999,16 @@ async function ensureProfileUnlocked(shadow: ShadowRoot): Promise<boolean> {
   const ok = await verifyOrSetupProfileLock();
   if (ok) {
     render(shadow);
+    return true;
+  }
+  window.alert('Private Profile remains locked. Incorrect PIN/Password or unlock cancelled.');
+  return false;
+}
+
+async function authenticateProfileOneShot(_shadow: ShadowRoot): Promise<boolean> {
+  const ok = await verifyOrSetupProfileLock();
+  isProfileUnlocked = false;
+  if (ok) {
     return true;
   }
   window.alert('Private Profile remains locked. Incorrect PIN/Password or unlock cancelled.');
@@ -3008,6 +3332,7 @@ function renderDraftLayer(shadow: ShadowRoot): void {
         }
       } else {
         companionState.isExplaining = true;
+        companionState.draftText = '';
         renderDraftLayer(shadow);
         try {
           const navMatch =
@@ -3071,7 +3396,7 @@ function renderDraftLayer(shadow: ShadowRoot): void {
       });
     });
     layer.querySelector<HTMLButtonElement>('.le-companion-fill-details')?.addEventListener('click', async () => {
-      if (!(await ensureProfileUnlocked(shadow))) return;
+      if (!(await authenticateProfileOneShot(shadow))) return;
       const source = companionState.draftText || companionState.selectedText;
       if (source) {
         companionState.draftText = fillPlaceholdersLocally(source, state.privateProfile);
@@ -3114,6 +3439,10 @@ function renderDraftLayer(shadow: ShadowRoot): void {
         </div>`
       : '';
 
+  const isClarifying = Boolean(draftState.draftText) && isDraftClarifyingQuestion(draftState.draftText);
+  const copyIconSvg =
+    '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg>';
+
   const previewHtml = draftState.isGenerating
     ? `<div class="le-draft-preview">
         <div class="le-draft-shimmer-wrap">
@@ -3123,11 +3452,17 @@ function renderDraftLayer(shadow: ShadowRoot): void {
         </div>
       </div>`
     : draftState.draftText
-      ? `<div class="le-draft-preview">${escapeHtml(draftState.draftText)}</div>`
+      ? isClarifying
+        ? `<div class="le-draft-preview">${escapeHtml(draftState.draftText)}</div>`
+        : `<div class="le-draft-preview-wrap">
+            <button class="le-draft-copy top" type="button" aria-label="Copy draft" title="Copy draft">${copyIconSvg}</button>
+            <div class="le-draft-preview">${escapeHtml(draftState.draftText)}</div>
+            <button class="le-draft-copy bottom" type="button" aria-label="Copy draft" title="Copy draft">${copyIconSvg}</button>
+          </div>`
       : '';
 
   const actionsHtml =
-    !draftState.isGenerating && draftState.draftText
+    !draftState.isGenerating && draftState.draftText && !isClarifying
       ? `<div class="le-draft-actions">
           ${state.settings.privateProfileEnabled && hasContractPlaceholders(draftState.draftText) ? '<button class="le-draft-recreate le-draft-fill-details" type="button">Fill My Details</button>' : ''}
           <button class="le-draft-recreate" type="button">↻ Redraft</button>
@@ -3165,7 +3500,7 @@ function renderDraftLayer(shadow: ShadowRoot): void {
 
   layer.innerHTML = `
     <div class="le-draft-shell${draftState.isBarOpen || draftState.isFormFillPromptOpen ? ' expanded' : ''}">
-      ${draftState.isFormFillPromptOpen ? formPromptHtml : draftState.isBarOpen ? barHtml : `<button class="le-draft-pill" type="button" title="Draft with LegalEase (Ctrl+J)"><img src="${escapeHtml(logoUrl)}" alt="LegalEase" draggable="false" /></button>`}
+      ${draftState.isFormFillPromptOpen ? formPromptHtml : draftState.isBarOpen ? barHtml : `<button class="le-draft-pill" type="button" title="Draft with LegalEase (Ctrl+K)"><img src="${escapeHtml(logoUrl)}" alt="LegalEase" draggable="false" /></button>`}
     </div>
   `;
 
@@ -3235,7 +3570,7 @@ function renderDraftLayer(shadow: ShadowRoot): void {
   }
 
   layer.querySelector<HTMLButtonElement>('.le-form-fill-yes')?.addEventListener('click', async () => {
-    if (!(await ensureProfileUnlocked(shadow))) return;
+    if (!(await authenticateProfileOneShot(shadow))) return;
     autoFillPageForms(state.privateProfile);
     draftState.isFormFillPromptOpen = false;
     draftState.pillVisible = false;
@@ -3315,11 +3650,24 @@ function renderDraftLayer(shadow: ShadowRoot): void {
   });
 
   layer.querySelector<HTMLButtonElement>('.le-draft-fill-details')?.addEventListener('click', async () => {
-    if (!(await ensureProfileUnlocked(shadow))) return;
+    if (!(await authenticateProfileOneShot(shadow))) return;
     if (draftState.draftText) {
       draftState.draftText = fillPlaceholdersLocally(draftState.draftText, state.privateProfile);
       renderDraftLayer(shadow);
     }
+  });
+
+  layer.querySelectorAll<HTMLButtonElement>('.le-draft-copy').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      if (!draftState.draftText) return;
+      void navigator.clipboard.writeText(draftState.draftText).then(() => {
+        const original = btn.innerHTML;
+        btn.textContent = '✓';
+        window.setTimeout(() => {
+          btn.innerHTML = original;
+        }, 1400);
+      });
+    });
   });
 
   layer.querySelector<HTMLButtonElement>('.le-draft-recreate')?.addEventListener('click', () => {
@@ -3341,6 +3689,135 @@ function renderDraftLayer(shadow: ShadowRoot): void {
     renderDraftLayer(shadow);
     draftState.targetEl?.focus();
   });
+}
+
+function handleManualTrigger(shadow: ShadowRoot): void {
+  syncContextUrl();
+  badgeManuallyHidden = false;
+  const flagCount = state.analysis?.clauses.length ?? 0;
+  const isBadgeVisible =
+    !state.isOpen &&
+    (flagCount > 0 || isLegalPage() || badgeManuallyShown) &&
+    !draftState.isBarOpen &&
+    !companionState.isActive;
+
+  if (!state.isOpen && !isBadgeVisible) {
+    badgeManuallyShown = true;
+    render(shadow);
+    return;
+  }
+
+  if (!state.isOpen && !state.hasScanned && !state.isScanning) {
+    runLocalScan(shadow);
+    return;
+  }
+
+  state.isOpen = !state.isOpen;
+  if (!state.isOpen) {
+    state.settingsOpen = false;
+    state.historyOpen = false;
+  }
+  render(shadow);
+}
+
+function findAndHighlightTextInPage(searchText: string): void {
+  const normalizedNeedle = searchText.trim().replace(/\s+/g, ' ');
+  if (!normalizedNeedle) return;
+
+  const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+  const normalizedChars: string[] = [];
+  const charMap: Array<{ node: Text; offset: number }> = [];
+  let prevWasSpace = true;
+
+  let node: Node | null = walker.nextNode();
+  while (node) {
+    const parent = node.parentElement;
+    if (parent && !parent.closest('#legalease-shadow-host')) {
+      const textNode = node as Text;
+      const text = textNode.textContent ?? '';
+      for (let i = 0; i < text.length; i += 1) {
+        const ch = text[i];
+        if (/\s/.test(ch)) {
+          if (!prevWasSpace) {
+            normalizedChars.push(' ');
+            charMap.push({ node: textNode, offset: i });
+            prevWasSpace = true;
+          }
+        } else {
+          normalizedChars.push(ch);
+          charMap.push({ node: textNode, offset: i });
+          prevWasSpace = false;
+        }
+      }
+    }
+    node = walker.nextNode();
+  }
+
+  const normalizedText = normalizedChars.join('');
+  const matchIdx = normalizedText.indexOf(normalizedNeedle);
+  if (matchIdx === -1) return;
+
+  const start = charMap[matchIdx];
+  const end = charMap[matchIdx + normalizedNeedle.length - 1];
+  if (!start || !end) return;
+
+  const range = document.createRange();
+  range.setStart(start.node, start.offset);
+  range.setEnd(end.node, end.offset + 1);
+
+  const selection = window.getSelection();
+  if (selection) {
+    selection.removeAllRanges();
+    selection.addRange(range);
+  }
+  highlightCompanionRange(range);
+  start.node.parentElement?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+}
+
+function resumeCompanionConversation(
+  shadow: ShadowRoot,
+  item: Pick<CompanionHistoryItem, 'id' | 'selectedText' | 'messages'>,
+): void {
+  findAndHighlightTextInPage(item.selectedText);
+  companionState.isActive = true;
+  companionState.isOpen = true;
+  companionState.error = null;
+  companionState.selectedText = item.selectedText;
+  companionState.historyId = item.id;
+  companionState.messages = [...item.messages];
+  const lastAssistant = [...item.messages].reverse().find((m) => m.role === 'assistant');
+  companionState.explanation = lastAssistant?.text ?? '';
+  renderDraftLayer(shadow);
+}
+
+async function checkPendingCompanionJump(shadow: ShadowRoot): Promise<void> {
+  try {
+    const stored = await chrome.storage?.local?.get(['legalease_pending_companion_jump']);
+    const pending = stored?.legalease_pending_companion_jump as
+      | {
+          url: string;
+          selectedText: string;
+          messages: CompanionHistoryMessage[];
+          historyId: string;
+          createdAt: number;
+        }
+      | undefined;
+    if (!pending || !pending.url) return;
+    const normalizeUrl = (u: string) => u.split('#')[0].replace(/\/$/, '');
+    if (normalizeUrl(pending.url) !== normalizeUrl(window.location.href)) return;
+    if (Date.now() - pending.createdAt > 120000) {
+      await chrome.storage?.local?.set({ legalease_pending_companion_jump: null });
+      return;
+    }
+    await chrome.storage?.local?.set({ legalease_pending_companion_jump: null });
+    resumeCompanionConversation(shadow, {
+      id: pending.historyId,
+      selectedText: pending.selectedText,
+      messages: pending.messages,
+    });
+  } catch {
+    // Ignore storage errors
+  }
 }
 
 function init(): void {
@@ -3368,15 +3845,36 @@ function init(): void {
   });
 
   document.addEventListener('keydown', (e: KeyboardEvent) => {
-    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'j') {
-      const el = getEditableElement(document.activeElement) ?? draftState.targetEl;
-      if (!el) return;
+    if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && e.key.toLowerCase() === 'l') {
       e.preventDefault();
-      draftState.targetEl = el;
-      draftState.pillVisible = true;
-      draftState.isBarOpen = true;
-      renderDraftLayer(shadow);
-      shadow.querySelector<HTMLTextAreaElement>('.le-draft-input')?.focus();
+      syncContextUrl();
+      const flagCount = state.analysis?.clauses.length ?? 0;
+      const isBadgeVisible =
+        !state.isOpen &&
+        !badgeManuallyHidden &&
+        (flagCount > 0 || isLegalPage() || badgeManuallyShown) &&
+        !draftState.isBarOpen &&
+        !companionState.isActive;
+
+      if (state.isOpen || isBadgeVisible) {
+        state.isOpen = false;
+        state.settingsOpen = false;
+        state.historyOpen = false;
+        state.privateProfileOpen = false;
+        badgeManuallyShown = false;
+        badgeManuallyHidden = true;
+        render(shadow);
+        return;
+      }
+
+      badgeManuallyHidden = false;
+      badgeManuallyShown = true;
+      if (!state.hasScanned && !state.isScanning) {
+        runLocalScan(shadow);
+      } else {
+        state.isOpen = true;
+        render(shadow);
+      }
     }
   });
 
@@ -3500,33 +3998,31 @@ function init(): void {
   try {
     if (typeof chrome !== 'undefined' && chrome.runtime?.onMessage) {
       chrome.runtime.onMessage.addListener((message: unknown) => {
-        if ((message as { type?: string } | null)?.type === 'LEGALEASE_TOGGLE_DRAWER') {
-          state.isOpen = !state.isOpen;
-          if (!state.isOpen) {
-            state.settingsOpen = false;
-          } else if (!state.hasScanned && !state.isScanning) {
-            runLocalScan(shadow);
-            return;
-          }
-          render(shadow);
-        if (state.settings.privateProfileEnabled && !companionState.isActive) {
-          const sel = window.getSelection();
-          if (!sel || sel.toString().trim().length === 0) {
-            const fields = getFillablePageFields();
-            if (fields.length > 0) {
-              draftState.targetEl = fields[0];
-              draftState.pillVisible = true;
-              draftState.pillOffset = null;
-              renderDraftLayer(shadow);
+        const msgType = (message as { type?: string } | null)?.type;
+        if (msgType === 'LEGALEASE_TOGGLE_DRAWER') {
+          handleManualTrigger(shadow);
+          if (state.settings.privateProfileEnabled && !companionState.isActive) {
+            const sel = window.getSelection();
+            if (!sel || sel.toString().trim().length === 0) {
+              const fields = getFillablePageFields();
+              if (fields.length > 0) {
+                draftState.targetEl = fields[0];
+                draftState.pillVisible = true;
+                draftState.pillOffset = null;
+                renderDraftLayer(shadow);
+              }
             }
           }
-        }
+        } else if (msgType === 'LEGALEASE_RESUME_COMPANION_JUMP') {
+          void checkPendingCompanionJump(shadow);
         }
       });
     }
   } catch {
     // Ignore runtime listener errors in restricted contexts
   }
+
+  void checkPendingCompanionJump(shadow);
 
   try {
     if (typeof chrome !== 'undefined' && chrome.storage?.local) {
@@ -3556,7 +4052,14 @@ function init(): void {
             role: typeof savedProfile.role === 'string' ? savedProfile.role : '',
             email: typeof savedProfile.email === 'string' ? savedProfile.email : '',
             phone: typeof savedProfile.phone === 'string' ? savedProfile.phone : '',
-            address: typeof savedProfile.address === 'string' ? savedProfile.address : ''
+            address: typeof savedProfile.address === 'string' ? savedProfile.address : '',
+            dateFormat:
+              savedProfile.dateFormat === 'YYYY-MM-DD' ||
+              savedProfile.dateFormat === 'MM/DD/YYYY' ||
+              savedProfile.dateFormat === 'DD/MM/YYYY' ||
+              savedProfile.dateFormat === 'DD MMM YYYY'
+                ? savedProfile.dateFormat
+                : 'DD MMM YYYY'
           };
         }
         const saved = result?.[STORAGE_KEY] as BadgePosition | undefined;
@@ -3610,6 +4113,103 @@ function init(): void {
   if (isLegalPage() && state.settings.autoScan) {
     runLocalScan(shadow);
   }
+}
+
+const isTrustedWebAppOrigin = (origin: string): boolean =>
+  origin === 'https://build-hybrid-ai.vercel.app' ||
+  origin === 'https://localshield.nuelbuilds.dev' ||
+  /^http:\/\/localhost(?::\d+)?$/i.test(origin);
+
+if (isTrustedWebAppOrigin(window.location.origin)) {
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) {
+      isProfileUnlocked = false;
+      state.privateProfileOpen = false;
+    }
+  });
+
+  window.addEventListener('message', (event: MessageEvent) => {
+    if (event.source !== window || !isTrustedWebAppOrigin(event.origin)) return;
+    const data = event.data as {
+      type?: string;
+      profile?: Partial<PrivateProfile> & { title?: string; signatureDataUrl?: string | null };
+      lock?: { pinHash?: string; credentialId?: string } | null;
+    } | null;
+    if (!data || typeof data.type !== 'string') return;
+
+    if (data.type === 'LEGALEASE_SYNC_PROFILE_REQUEST') {
+      void chrome.storage?.local?.get(['legalease_profile_lock']).then((stored) => {
+        const lock = (stored?.legalease_profile_lock as { pinHash?: string; credentialId?: string } | undefined) ?? null;
+        window.postMessage(
+          {
+            type: 'LEGALEASE_SYNC_PROFILE_RESPONSE',
+            profile: {
+              ...state.privateProfile,
+              title: state.privateProfile.role,
+              signatureDataUrl: state.signatureDataUrl,
+            },
+            lock,
+          },
+          event.origin
+        );
+      });
+      return;
+    }
+
+    if (data.type === 'LEGALEASE_SAVE_LOCK_FROM_WEB') {
+      if (data.lock && (data.lock.pinHash || data.lock.credentialId)) {
+        void chrome.storage?.local?.set({ legalease_profile_lock: data.lock });
+      } else {
+        void chrome.storage?.local?.set({ legalease_profile_lock: null });
+      }
+      return;
+    }
+
+    if (data.type === 'LEGALEASE_SAVE_PROFILE_FROM_WEB' && data.profile && typeof data.profile === 'object') {
+      const incoming = data.profile;
+      const incomingRole =
+        typeof incoming.title === 'string'
+          ? incoming.title
+          : typeof incoming.role === 'string'
+            ? incoming.role
+            : state.privateProfile.role;
+      const merged: PrivateProfile = {
+        fullName: typeof incoming.fullName === 'string' ? incoming.fullName : state.privateProfile.fullName,
+        company: typeof incoming.company === 'string' ? incoming.company : state.privateProfile.company,
+        role: incomingRole,
+        email: typeof incoming.email === 'string' ? incoming.email : state.privateProfile.email,
+        phone: typeof incoming.phone === 'string' ? incoming.phone : state.privateProfile.phone,
+        address: typeof incoming.address === 'string' ? incoming.address : state.privateProfile.address,
+        dateFormat:
+          incoming.dateFormat === 'YYYY-MM-DD' ||
+          incoming.dateFormat === 'MM/DD/YYYY' ||
+          incoming.dateFormat === 'DD/MM/YYYY' ||
+          incoming.dateFormat === 'DD MMM YYYY'
+            ? incoming.dateFormat
+            : state.privateProfile.dateFormat ?? 'DD MMM YYYY'
+      };
+      savePrivateProfile(merged);
+      if (incoming.signatureDataUrl !== undefined) {
+        state.signatureDataUrl = incoming.signatureDataUrl;
+        if (incoming.signatureDataUrl) {
+          void chrome.storage?.local?.set({ legalease_signature_png: incoming.signatureDataUrl });
+        } else {
+          void chrome.storage?.local?.set({ legalease_signature_png: '' });
+        }
+      }
+      window.postMessage(
+        {
+          type: 'LEGALEASE_SYNC_PROFILE_RESPONSE',
+          profile: {
+            ...state.privateProfile,
+            title: state.privateProfile.role,
+            signatureDataUrl: state.signatureDataUrl,
+          },
+        },
+        event.origin
+      );
+    }
+  });
 }
 
 init();

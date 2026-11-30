@@ -1,4 +1,5 @@
 import { useState, type ReactNode } from 'react';
+import type { IngestedFormatLabel } from '../lib/documentIngestor';
 import type {
   PiiCategory,
   RedactionResult,
@@ -8,6 +9,8 @@ import type {
 interface RedactionDiffProps {
   redaction: RedactionResult;
   semanticPii?: SemanticPiiReport;
+  documentFormat?: IngestedFormatLabel | null;
+  originalBuffer?: ArrayBuffer;
 }
 
 const CATEGORY_ORDER: PiiCategory[] = [
@@ -43,19 +46,39 @@ function renderHighlightedPayload(text: string): ReactNode {
       </span>
     );
   }
-  const parts = text.split(TOKEN_SPLIT_RE);
-  return parts.map((part, idx) =>
-    TOKEN_EXACT_RE.test(part) ? (
-      <mark key={`${part}-${idx}`} className="pii-token-highlight">
-        {part}
-      </mark>
-    ) : (
-      <span key={idx}>{part}</span>
-    )
+  const sections = text.split(/\n{2,}/);
+  const affected = sections.filter((section) =>
+    section.split(TOKEN_SPLIT_RE).some((part) => TOKEN_EXACT_RE.test(part))
+  );
+  const displayText =
+    sections.length > 1 ? affected.join('\n\n') : text;
+  const parts = displayText.split(TOKEN_SPLIT_RE);
+  return (
+    <>
+      {sections.length > 1 && (
+        <div className="native-doc-status">
+          {affected.length > 0
+            ? `Showing ${affected.length} affected section${affected.length === 1 ? '' : 's'} out of ${sections.length}`
+            : `No redacted PII items found across ${sections.length} sections.`}
+        </div>
+      )}
+      {parts.map((part, idx) =>
+        TOKEN_EXACT_RE.test(part) ? (
+          <mark key={`${part}-${idx}`} className="pii-token-highlight">
+            {part}
+          </mark>
+        ) : (
+          <span key={idx}>{part}</span>
+        )
+      )}
+    </>
   );
 }
 
-export function RedactionDiff({ redaction, semanticPii }: RedactionDiffProps) {
+export function RedactionDiff({
+  redaction,
+  semanticPii
+}: RedactionDiffProps) {
   const [view, setView] = useState<'redacted' | 'vault'>('redacted');
   const [copied, setCopied] = useState(false);
 

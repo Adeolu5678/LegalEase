@@ -68,11 +68,12 @@ Done.`;
     const liabilityClauses = result.clauses.filter((c) =>
       c.id.startsWith('h-liability')
     );
-    expect(liabilityClauses).toHaveLength(3);
+    expect(liabilityClauses).toHaveLength(4);
     expect(liabilityClauses.map((c) => c.id)).toEqual([
       'h-liability',
       'h-liability-2',
-      'h-liability-3'
+      'h-liability-3',
+      'h-liability-4'
     ]);
   });
 

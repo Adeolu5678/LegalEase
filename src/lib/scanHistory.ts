@@ -9,7 +9,7 @@ import type {
 export const HISTORY_DB_NAME = 'localshield-history-v1';
 export const HISTORY_DB_VERSION = 1;
 export const HISTORY_STORE_NAME = 'scans';
-export const MAX_HISTORY_RECORDS = 25;
+export const MAX_HISTORY_RECORDS = 200;
 
 export interface ScanHistoryRecord {
   id: string;

@@ -1,4 +1,4 @@
-import type { ScanHistoryRecord } from '../lib/scanHistory';
+import { MAX_HISTORY_RECORDS, type ScanHistoryRecord } from '../lib/scanHistory';
 
 interface LocalHistoryDrawerProps {
   isOpen: boolean;
@@ -78,7 +78,7 @@ export function LocalHistoryDrawer({
           <>
             <div className="history-toolbar">
               <span className="muted-sm mono">
-                Showing {records.length} newest (cap 25)
+                Showing {records.length} newest (cap {MAX_HISTORY_RECORDS})
               </span>
               <button
                 type="button"

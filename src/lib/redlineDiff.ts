@@ -45,11 +45,9 @@ function mergeSegments(segments: DiffSegment[]): DiffSegment[] {
 }
 
 /**
- * Deterministic word-level diff using Longest Common Subsequence (LCS)
- * with common prefix/suffix trimming and a safe line-level fallback for
- * very large documents.
+ * Word-level LCS diff on a single block (no line-splitting recursion).
  */
-export function computeWordDiff(
+function computeWordBlockDiff(
   original: string,
   revised: string
 ): DiffSegment[] {
@@ -94,7 +92,6 @@ export function computeWordDiff(
   } else if (bMid.length === 0 && aMid.length > 0) {
     raw.push({ kind: 'delete', text: aMid.join('') });
   } else if (aMid.length * bMid.length > MAX_LCS_CELLS) {
-    // Safe deterministic fallback for massive inputs
     raw.push({ kind: 'delete', text: aMid.join('') });
     raw.push({ kind: 'insert', text: bMid.join('') });
   } else if (aMid.length > 0 && bMid.length > 0) {
@@ -149,7 +146,233 @@ export function computeWordDiff(
     });
   }
 
+  return raw;
+}
+
+function toLineTokens(text: string): string[] {
+  const lines = text.split('\n');
+  return lines.map((line, idx) => (idx < lines.length - 1 ? `${line}\n` : line));
+}
+
+/**
+ * Finds Longest Increasing Subsequence of unique matching line pairs
+ * between aLines[aStart..aEnd) and bLines[bStart..bEnd) in O(N log N).
+ */
+function findUniqueLineAnchors(
+  aLines: string[],
+  aStart: number,
+  aEnd: number,
+  bLines: string[],
+  bStart: number,
+  bEnd: number
+): Array<{ aIdx: number; bIdx: number }> {
+  const aCounts = new Map<string, number>();
+  const aPos = new Map<string, number>();
+  for (let i = aStart; i < aEnd; i += 1) {
+    const line = aLines[i];
+    aCounts.set(line, (aCounts.get(line) ?? 0) + 1);
+    aPos.set(line, i);
+  }
+
+  const bCounts = new Map<string, number>();
+  const bPos = new Map<string, number>();
+  for (let j = bStart; j < bEnd; j += 1) {
+    const line = bLines[j];
+    bCounts.set(line, (bCounts.get(line) ?? 0) + 1);
+    bPos.set(line, j);
+  }
+
+  const candidates: Array<{ aIdx: number; bIdx: number }> = [];
+  for (let i = aStart; i < aEnd; i += 1) {
+    const line = aLines[i];
+    if (aCounts.get(line) === 1 && bCounts.get(line) === 1) {
+      candidates.push({ aIdx: i, bIdx: bPos.get(line)! });
+    }
+  }
+
+  if (candidates.length === 0) return [];
+
+  // Patience / LIS on bIdx
+  const tails: number[] = [];
+  const tailIndices: number[] = [];
+  const prev = new Int32Array(candidates.length).fill(-1);
+
+  for (let k = 0; k < candidates.length; k += 1) {
+    const bIdx = candidates[k].bIdx;
+    let lo = 0;
+    let hi = tails.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (tails[mid] < bIdx) lo = mid + 1;
+      else hi = mid;
+    }
+    tails[lo] = bIdx;
+    tailIndices[lo] = k;
+    if (lo > 0) prev[k] = tailIndices[lo - 1];
+  }
+
+  const anchors: Array<{ aIdx: number; bIdx: number }> = [];
+  let cur = tailIndices[tails.length - 1];
+  while (cur !== -1) {
+    anchors.push(candidates[cur]);
+    cur = prev[cur];
+  }
+  anchors.reverse();
+  return anchors;
+}
+
+function diffLineRange(
+  aLines: string[],
+  aStart: number,
+  aEnd: number,
+  bLines: string[],
+  bStart: number,
+  bEnd: number,
+  out: DiffSegment[]
+): void {
+  let aS = aStart;
+  let aE = aEnd;
+  let bS = bStart;
+  let bE = bEnd;
+
+  while (aS < aE && bS < bE && aLines[aS] === bLines[bS]) {
+    out.push({ kind: 'equal', text: aLines[aS] });
+    aS += 1;
+    bS += 1;
+  }
+
+  const suffix: string[] = [];
+  while (aS < aE && bS < bE && aLines[aE - 1] === bLines[bE - 1]) {
+    suffix.push(aLines[aE - 1]);
+    aE -= 1;
+    bE -= 1;
+  }
+
+  const aLen = aE - aS;
+  const bLen = bE - bS;
+
+  if (aLen === 0 && bLen > 0) {
+    out.push({ kind: 'insert', text: bLines.slice(bS, bE).join('') });
+  } else if (bLen === 0 && aLen > 0) {
+    out.push({ kind: 'delete', text: aLines.slice(aS, aE).join('') });
+  } else if (aLen > 0 && bLen > 0) {
+    if (aLen * bLen <= MAX_LCS_CELLS) {
+      const lWidth = bLen + 1;
+      const lDp = new Uint32Array((aLen + 1) * lWidth);
+      for (let i = aLen - 1; i >= 0; i -= 1) {
+        const rowOffset = i * lWidth;
+        const nextRowOffset = (i + 1) * lWidth;
+        for (let j = bLen - 1; j >= 0; j -= 1) {
+          if (aLines[aS + i] === bLines[bS + j]) {
+            lDp[rowOffset + j] = lDp[nextRowOffset + j + 1] + 1;
+          } else {
+            const down = lDp[nextRowOffset + j];
+            const right = lDp[rowOffset + j + 1];
+            lDp[rowOffset + j] = down >= right ? down : right;
+          }
+        }
+      }
+
+      let li = 0;
+      let lj = 0;
+      let aChanged: string[] = [];
+      let bChanged: string[] = [];
+      const flushChanged = () => {
+        if (aChanged.length === 0 && bChanged.length === 0) return;
+        out.push(
+          ...computeWordBlockDiff(aChanged.join(''), bChanged.join(''))
+        );
+        aChanged = [];
+        bChanged = [];
+      };
+
+      while (li < aLen && lj < bLen) {
+        if (aLines[aS + li] === bLines[bS + lj]) {
+          flushChanged();
+          out.push({ kind: 'equal', text: aLines[aS + li] });
+          li += 1;
+          lj += 1;
+        } else if (
+          lDp[(li + 1) * lWidth + lj] >= lDp[li * lWidth + (lj + 1)]
+        ) {
+          aChanged.push(aLines[aS + li]);
+          li += 1;
+        } else {
+          bChanged.push(bLines[bS + lj]);
+          lj += 1;
+        }
+      }
+      while (li < aLen) {
+        aChanged.push(aLines[aS + li]);
+        li += 1;
+      }
+      while (lj < bLen) {
+        bChanged.push(bLines[bS + lj]);
+        lj += 1;
+      }
+      flushChanged();
+    } else {
+      const anchors = findUniqueLineAnchors(aLines, aS, aE, bLines, bS, bE);
+      if (anchors.length > 0) {
+        let curA = aS;
+        let curB = bS;
+        for (const anchor of anchors) {
+          diffLineRange(aLines, curA, anchor.aIdx, bLines, curB, anchor.bIdx, out);
+          out.push({ kind: 'equal', text: aLines[anchor.aIdx] });
+          curA = anchor.aIdx + 1;
+          curB = anchor.bIdx + 1;
+        }
+        diffLineRange(aLines, curA, aE, bLines, curB, bE, out);
+      } else {
+        out.push(
+          ...computeWordBlockDiff(
+            aLines.slice(aS, aE).join(''),
+            bLines.slice(bS, bE).join('')
+          )
+        );
+      }
+    }
+  }
+
+  for (let k = suffix.length - 1; k >= 0; k -= 1) {
+    out.push({ kind: 'equal', text: suffix[k] });
+  }
+}
+
+export function lineAlignedWordDiff(
+  original: string,
+  revised: string
+): DiffSegment[] {
+  const aLines = toLineTokens(original);
+  const bLines = toLineTokens(revised);
+  const raw: DiffSegment[] = [];
+  diffLineRange(aLines, 0, aLines.length, bLines, 0, bLines.length, raw);
   return mergeSegments(raw);
+}
+
+/**
+ * Deterministic word-level diff using line-aligned anchoring for multi-line
+ * documents and Longest Common Subsequence (LCS) word diff on changed blocks.
+ */
+export function computeWordDiff(
+  original: string,
+  revised: string
+): DiffSegment[] {
+  if (original === revised) {
+    return original ? [{ kind: 'equal', text: original }] : [];
+  }
+  if (!original) {
+    return revised ? [{ kind: 'insert', text: revised }] : [];
+  }
+  if (!revised) {
+    return [{ kind: 'delete', text: original }];
+  }
+
+  if (original.includes('\n') || revised.includes('\n')) {
+    return lineAlignedWordDiff(original, revised);
+  }
+
+  return mergeSegments(computeWordBlockDiff(original, revised));
 }
 
 function escapeRegExp(value: string): string {

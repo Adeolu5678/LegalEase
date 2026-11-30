@@ -42,7 +42,8 @@ export type ModelSchemaKey =
   | 'document_analysis'
   | 'document_analysis_nano_lite'
   | 'semantic_pii'
-  | 'negotiation_chat';
+  | 'negotiation_chat'
+  | 'pdf_field_detection';
 
 export interface FirebaseEnvConfig {
   firebaseOptions: FirebaseOptions;
@@ -85,7 +86,7 @@ export function readFirebaseEnvConfig(
   return {
     config: {
       firebaseOptions,
-      cloudModel: env.VITE_FIREBASE_CLOUD_MODEL?.trim() || 'gemini-2.5-flash-lite',
+      cloudModel: env.VITE_FIREBASE_CLOUD_MODEL?.trim() || 'gemini-3.5-flash-lite',
       appCheckDebugToken: env.VITE_APPCHECK_DEBUG_TOKEN?.trim() || '',
       appCheckProvider:
         env.VITE_APPCHECK_PROVIDER?.trim() === 'recaptcha-v3'
@@ -115,7 +116,8 @@ export const DOCUMENT_ANALYSIS_SCHEMA: ObjectSchema = Schema.object({
       description: 'Summary risk tier.'
     }),
     executiveSummary: Schema.string({
-      description: 'Concise 2-3 sentence executive summary of key risks.'
+      description:
+        'Concise 2-3 sentence executive summary of key risks without unnecessary details.'
     }),
     clauses: Schema.array({
       items: Schema.object({
@@ -246,6 +248,51 @@ export const SEMANTIC_PII_ON_DEVICE_CONSTRAINT: Record<string, unknown> = {
   required: ['entities']
 };
 
+export const PDF_FIELD_DETECTION_SCHEMA: ObjectSchema = Schema.object({
+  properties: {
+    fields: Schema.array({
+      description:
+        'All detected fillable fields across the candidate PDF pages.',
+      items: Schema.object({
+        properties: {
+          pageIndex: Schema.integer({
+            description: '0-based page index where the field belongs.'
+          }),
+          kind: Schema.enumString({
+            enum: [
+              'signature',
+              'date',
+              'name',
+              'email',
+              'phone',
+              'company',
+              'title',
+              'address'
+            ],
+            description: 'Semantic type of the fillable field.'
+          }),
+          label: Schema.string({
+            description:
+              'Short human-readable label for the field, e.g. "Page 2: Authorized Signature".'
+          }),
+          x: Schema.integer({
+            description: 'Left X coordinate in PDF points (origin bottom-left).'
+          }),
+          y: Schema.integer({
+            description: 'Bottom Y coordinate in PDF points (origin bottom-left).'
+          }),
+          width: Schema.integer({
+            description: 'Proportional field width in PDF points.'
+          }),
+          height: Schema.integer({
+            description: 'Proportional field height in PDF points.'
+          })
+        }
+      })
+    })
+  }
+});
+
 /**
  * Builds either a plain text prompt or a multimodal Parts array including
  * inlineData attachments (e.g., scanned contract images or PDF pages).
@@ -368,6 +415,20 @@ function buildHybridParams(
         generationConfig: {
           responseMimeType: 'application/json',
           responseSchema: SEMANTIC_PII_SCHEMA
+        }
+      }
+    };
+  }
+
+  if (schemaKey === 'pdf_field_detection') {
+    return {
+      mode: InferenceMode.ONLY_IN_CLOUD,
+      inCloudParams: {
+        model: cloudModel,
+        generationConfig: {
+          responseMimeType: 'application/json',
+          responseSchema: PDF_FIELD_DETECTION_SCHEMA,
+          thinkingConfig: { thinkingBudget: 0 }
         }
       }
     };
@@ -537,7 +598,11 @@ export async function initializeFirebaseServices(
     schemaKey: ModelSchemaKey = 'document_analysis'
   ): GenerativeModel => {
     const effectiveMode =
-      schemaKey === 'semantic_pii' ? 'only_on_device' : mode;
+      schemaKey === 'semantic_pii'
+        ? 'only_on_device'
+        : schemaKey === 'pdf_field_detection'
+          ? 'only_in_cloud'
+          : mode;
     const cacheKey = `${effectiveMode}::${schemaKey}::${config.cloudModel}`;
     const existing = modelCache.get(cacheKey);
     if (existing) {

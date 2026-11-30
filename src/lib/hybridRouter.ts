@@ -115,14 +115,17 @@ interface ChromeLanguageModelGlobal {
 }
 
 const DEFAULT_TRIAGE_CHUNK_CHARS = 10000;
+const DEFAULT_NANO_CHUNK_CHARS = 12000;
 const DEFAULT_MAX_CHUNKS = 4;
 const DEFAULT_CHUNK_OVERLAP_CHARS = 300;
 const MAX_HYBRID_CACHE_ENTRIES = 20;
 
 const hybridAnalysisCache = new Map<string, HybridExecutionReport>();
+const inFlightAnalyses = new Map<string, Promise<HybridExecutionReport>>();
 
 export function clearHybridAnalysisCache(): void {
   hybridAnalysisCache.clear();
+  inFlightAnalyses.clear();
 }
 
 function hashCacheKey(input: string): string {
@@ -386,9 +389,7 @@ export function buildTriagePrompt(
     chunkMeta && chunkMeta.total > 1
       ? `SECTION CHUNK ${chunkMeta.index + 1} OF ${chunkMeta.total}:`
       : 'DOCUMENT (PII-REDACTED):';
-  const sourceText = chunkMeta?.compactForNano
-    ? redactedText.slice(0, 3500)
-    : redactedText;
+  const sourceText = redactedText;
   const cuadHints = extractCuadHints(sourceText);
   const cuadHintsLine =
     cuadHints.length > 0 ? `[CUAD_HINTS: ${cuadHints.join(', ')}]` : null;
@@ -438,6 +439,161 @@ export function buildTriagePrompt(
   ].join('\n');
 }
 
+const CLOUD_ESCALATION_MAX_CHARS = 3_500_000;
+const CLOUD_ESCALATION_BATCH_CHARS = 200000;
+
+/**
+ * Splits a large document into ~200,000-char batches along paragraph or line
+ * boundaries so 100% of the document is analyzed without dropping any text.
+ */
+export function splitDocumentIntoCloudBatches(
+  redactedText: string,
+  batchSize: number = CLOUD_ESCALATION_BATCH_CHARS
+): string[] {
+  if (redactedText.length <= batchSize) {
+    return [redactedText];
+  }
+
+  const batches: string[] = [];
+  let cursor = 0;
+
+  while (cursor < redactedText.length) {
+    const remaining = redactedText.length - cursor;
+    if (remaining <= batchSize) {
+      batches.push(redactedText.slice(cursor));
+      break;
+    }
+
+    const windowEnd = cursor + batchSize;
+    const minSplit = cursor + Math.floor(batchSize * 0.5);
+
+    let splitAt = redactedText.lastIndexOf('\n\n', windowEnd);
+    if (splitAt < minSplit) {
+      splitAt = redactedText.lastIndexOf('\n', windowEnd);
+    }
+    if (splitAt < minSplit) {
+      splitAt = windowEnd;
+    } else {
+      splitAt += 1;
+    }
+
+    const chunk = redactedText.slice(cursor, splitAt);
+    if (chunk.length > 0) {
+      batches.push(chunk);
+    }
+    cursor = splitAt;
+  }
+
+  return batches;
+}
+
+const RISK_POSTURE_RANK: Record<DocumentAnalysisResult['riskPosture'], number> = {
+  Critical: 4,
+  Elevated: 3,
+  Moderate: 2,
+  Low: 1
+};
+
+const CLAUSE_SEVERITY_RANK: Record<RiskClause['severity'], number> = {
+  critical: 4,
+  high: 3,
+  medium: 2,
+  low: 1
+};
+
+/**
+ * Merges and deduplicates Cloud escalation results produced across multiple
+ * document batches into a single unified DocumentAnalysisResult.
+ */
+export function mergeCloudBatchAnalyses(
+  batchResults: DocumentAnalysisResult[]
+): DocumentAnalysisResult {
+  if (batchResults.length === 1) {
+    return batchResults[0];
+  }
+
+  const clauseMap = new Map<string, RiskClause>();
+  for (const result of batchResults) {
+    for (const clause of result.clauses) {
+      const key = `${clause.category.toLowerCase().trim()}::${clause.title.toLowerCase().trim()}`;
+      const existing = clauseMap.get(key);
+      if (
+        !existing ||
+        CLAUSE_SEVERITY_RANK[clause.severity] > CLAUSE_SEVERITY_RANK[existing.severity] ||
+        (CLAUSE_SEVERITY_RANK[clause.severity] === CLAUSE_SEVERITY_RANK[existing.severity] &&
+          JSON.stringify(clause).length > JSON.stringify(existing).length)
+      ) {
+        clauseMap.set(key, clause);
+      }
+    }
+  }
+
+  const findingMap = new Map<string, DocumentAnalysisResult['crossClauseFindings'][number]>();
+  for (const result of batchResults) {
+    for (const finding of result.crossClauseFindings) {
+      const key = finding.title.toLowerCase().trim();
+      if (!findingMap.has(key)) {
+        findingMap.set(key, finding);
+      }
+    }
+  }
+
+  const complianceSet = new Set<string>();
+  for (const result of batchResults) {
+    for (const flag of result.complianceFlags) {
+      const normalized = flag.trim();
+      if (normalized) complianceSet.add(normalized);
+    }
+  }
+
+  const summaryParts: string[] = [];
+  const seenSummaries = new Set<string>();
+  for (const result of batchResults) {
+    const trimmed = result.executiveSummary.trim();
+    if (trimmed && !seenSummaries.has(trimmed.toLowerCase())) {
+      seenSummaries.add(trimmed.toLowerCase());
+      summaryParts.push(trimmed);
+    }
+  }
+
+  let bestPosture: DocumentAnalysisResult['riskPosture'] = 'Low';
+  let maxRiskScore = 0;
+  let documentType = batchResults[0]?.documentType ?? 'Legal Agreement';
+
+  for (const result of batchResults) {
+    if (RISK_POSTURE_RANK[result.riskPosture] > RISK_POSTURE_RANK[bestPosture]) {
+      bestPosture = result.riskPosture;
+    }
+    if (result.overallRiskScore > maxRiskScore) {
+      maxRiskScore = result.overallRiskScore;
+    }
+    if (result.documentType && documentType === 'Legal Agreement') {
+      documentType = result.documentType;
+    }
+  }
+
+  return {
+    documentType,
+    overallRiskScore: maxRiskScore,
+    riskPosture: bestPosture,
+    executiveSummary: summaryParts.join('\n\n'),
+    clauses: Array.from(clauseMap.values()),
+    crossClauseFindings: Array.from(findingMap.values()),
+    complianceFlags: Array.from(complianceSet)
+  };
+}
+
+export function prepareCloudEscalationText(
+  redactedText: string,
+  maxChars: number = CLOUD_ESCALATION_MAX_CHARS
+): { text: string; wasSampled: boolean } {
+  if (redactedText.length <= maxChars) {
+    return { text: redactedText, wasSampled: false };
+  }
+  const batches = splitDocumentIntoCloudBatches(redactedText, CLOUD_ESCALATION_BATCH_CHARS);
+  return { text: batches[0] ?? redactedText.slice(0, maxChars), wasSampled: true };
+}
+
 export function buildEscalationPrompt(
   redactedText: string,
   triageSummary: DocumentAnalysisResult
@@ -467,8 +623,8 @@ export function buildEscalationPrompt(
     'STAGE 1 ON-DEVICE TRIAGE FINDINGS:',
     clauseList || '- None detected in initial triage.',
     '',
-    'FULL DOCUMENT (PII-REDACTED):',
-    redactedText.slice(0, 40000)
+    'DOCUMENT (PII-REDACTED):',
+    prepareCloudEscalationText(redactedText).text
   ].join('\n');
 }
 
@@ -668,6 +824,143 @@ function extractTokenStats(
   };
 }
 
+export interface RateLimitClassification {
+  isRateLimit: boolean;
+  scope: 'rpm' | 'rpd' | null;
+  retryDelayMs: number | null;
+}
+
+function parseRetryDelayMs(err: unknown, rawMessage: string): number | null {
+  if (err && typeof err === 'object') {
+    const obj = err as Record<string, unknown>;
+    const directDelay = obj.retryDelay;
+    if (typeof directDelay === 'number' && Number.isFinite(directDelay) && directDelay > 0) {
+      return directDelay;
+    }
+    if (typeof directDelay === 'string') {
+      const m = directDelay.match(/(\d+(?:\.\d+)?)\s*s/i);
+      if (m) return Math.round(Number(m[1]) * 1000);
+    }
+    if (Array.isArray(obj.details)) {
+      for (const detail of obj.details) {
+        if (detail && typeof detail === 'object') {
+          const d = (detail as Record<string, unknown>).retryDelay;
+          if (typeof d === 'string') {
+            const m = d.match(/(\d+(?:\.\d+)?)\s*s/i);
+            if (m) return Math.round(Number(m[1]) * 1000);
+          }
+        }
+      }
+    }
+  }
+
+  const msgMatch =
+    rawMessage.match(/retryDelay["':\s]+(\d+(?:\.\d+)?)\s*s/i) ??
+    rawMessage.match(/retry\s+(?:in|after)\s+(\d+(?:\.\d+)?)\s*s/i) ??
+    rawMessage.match(/retry-after[:\s]+(\d+)/i);
+  if (msgMatch) {
+    const secs = Number(msgMatch[1]);
+    if (Number.isFinite(secs) && secs > 0) {
+      return Math.round(secs * 1000);
+    }
+  }
+  return null;
+}
+
+export function classifyRateLimitError(err: unknown): RateLimitClassification {
+  const rawMessage = err instanceof Error ? err.message : String(err);
+  const status =
+    err && typeof err === 'object'
+      ? (err as { status?: unknown; code?: unknown }).status ??
+        (err as { status?: unknown; code?: unknown }).code
+      : undefined;
+
+  const is429 =
+    status === 429 ||
+    status === '429' ||
+    /429|resource[_\s-]*exhausted|too\s+many\s+requests|rate[\s_-]*limit|quota\s+exceeded/i.test(
+      rawMessage
+    );
+
+  if (!is429) {
+    return { isRateLimit: false, scope: null, retryDelayMs: null };
+  }
+
+  const isDailyRpd =
+    /requests\s*per\s*day|per\s*day|\bdaily\b|\brpd\b|GenerateRequestsPerDay/i.test(
+      rawMessage
+    );
+
+  return {
+    isRateLimit: true,
+    scope: isDailyRpd ? 'rpd' : 'rpm',
+    retryDelayMs: parseRetryDelayMs(err, rawMessage)
+  };
+}
+
+function defaultSleep(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) {
+    return Promise.reject(createAbortError());
+  }
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(createAbortError());
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
+export async function invokeWithRateLimitRetry<T>(
+  fn: () => Promise<T>,
+  options: {
+    signal?: AbortSignal;
+    maxRetries?: number;
+    baseDelayMs?: number;
+    maxDelayMs?: number;
+    sleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
+  } = {}
+): Promise<T> {
+  const maxRetries = options.maxRetries ?? 1;
+  const baseDelayMs = options.baseDelayMs ?? 2000;
+  const maxDelayMs = options.maxDelayMs ?? 8000;
+  const sleepFn = options.sleep ?? defaultSleep;
+
+  let attempt = 0;
+  while (true) {
+    throwIfAborted(options.signal);
+    try {
+      return await fn();
+    } catch (err) {
+      if (options.signal?.aborted || (err instanceof Error && err.name === 'AbortError')) {
+        throw err;
+      }
+      const rateLimit = classifyRateLimitError(err);
+      if (
+        !rateLimit.isRateLimit ||
+        rateLimit.scope === 'rpd' ||
+        attempt >= maxRetries ||
+        (rateLimit.retryDelayMs !== null && rateLimit.retryDelayMs > 8000)
+      ) {
+        throw err;
+      }
+
+      const expDelay = Math.min(maxDelayMs, baseDelayMs * Math.pow(2, attempt));
+      const baseWait =
+        rateLimit.retryDelayMs !== null
+          ? Math.min(maxDelayMs, Math.max(500, rateLimit.retryDelayMs))
+          : expDelay;
+      const jitterMs = Math.floor(Math.random() * 500);
+      attempt += 1;
+      await sleepFn(baseWait + jitterMs, options.signal);
+    }
+  }
+}
+
 async function invokeModelWithStreaming(
   model: HybridModelRunner,
   request: string | Array<string | Part>,
@@ -678,42 +971,76 @@ async function invokeModelWithStreaming(
     timeoutMs?: number;
   }
 ): Promise<{ response: HybridModelResponse; streamed: boolean }> {
-  throwIfAborted(options.signal);
-  const timeoutMs = options.timeoutMs ?? 45000;
-  const controller = new AbortController();
-  const timeoutId = setTimeout(() => {
-    controller.abort(new Error(`Model invocation timed out after ${timeoutMs}ms`));
-  }, timeoutMs);
-  const onParentAbort = () => controller.abort(options.signal?.reason);
-  if (options.signal) {
-    options.signal.addEventListener('abort', onParentAbort, { once: true });
-  }
-  const reqOpts = { signal: controller.signal };
+  return invokeWithRateLimitRetry(
+    async () => {
+      throwIfAborted(options.signal);
+      const timeoutMs = options.timeoutMs ?? 45000;
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => {
+        controller.abort(new Error(`Model invocation timed out after ${timeoutMs}ms`));
+      }, timeoutMs);
+      const onParentAbort = () => controller.abort(options.signal?.reason);
+      if (options.signal) {
+        options.signal.addEventListener('abort', onParentAbort, { once: true });
+      }
+      const reqOpts = { signal: controller.signal };
 
-  try {
-    if (typeof model.generateContentStream === 'function') {
-      const streamResult = await model.generateContentStream(request, reqOpts);
-      for await (const chunk of streamResult.stream) {
-        throwIfAborted(controller.signal);
-        const piece = chunk.text();
-        if (piece) {
-          options.onStreamChunk?.(piece, options.stage);
+      try {
+        let streamedText = '';
+        if (typeof model.generateContentStream === 'function') {
+          try {
+            const streamResult = await model.generateContentStream(request, reqOpts);
+            for await (const chunk of streamResult.stream) {
+              throwIfAborted(controller.signal);
+              let piece = '';
+              try {
+                piece = typeof chunk?.text === 'function' ? chunk.text() : '';
+              } catch {
+                // Ignore empty/metadata-only stream chunks that throw on .text()
+              }
+              if (piece) {
+                streamedText += piece;
+                options.onStreamChunk?.(piece, options.stage);
+              }
+            }
+            const response = await streamResult.response;
+            throwIfAborted(controller.signal);
+            return { response, streamed: true };
+          } catch (streamErr) {
+            if (
+              controller.signal.aborted ||
+              isAbortError(streamErr) ||
+              classifyRateLimitError(streamErr).isRateLimit
+            ) {
+              throw streamErr;
+            }
+            // Stream failed mid-flight (non-rate-limit); fall back to non-streaming generateContent.
+          }
+        }
+
+        try {
+          const result = await model.generateContent(request, reqOpts);
+          throwIfAborted(controller.signal);
+          return { response: result.response, streamed: false };
+        } catch (fallbackErr) {
+          if (
+            !controller.signal.aborted &&
+            !isAbortError(fallbackErr) &&
+            streamedText.trim().length > 0
+          ) {
+            return { response: { text: () => streamedText }, streamed: true };
+          }
+          throw fallbackErr;
+        }
+      } finally {
+        clearTimeout(timeoutId);
+        if (options.signal) {
+          options.signal.removeEventListener('abort', onParentAbort);
         }
       }
-      const response = await streamResult.response;
-      throwIfAborted(controller.signal);
-      return { response, streamed: true };
-    }
-
-    const result = await model.generateContent(request, reqOpts);
-    throwIfAborted(controller.signal);
-    return { response: result.response, streamed: false };
-  } finally {
-    clearTimeout(timeoutId);
-    if (options.signal) {
-      options.signal.removeEventListener('abort', onParentAbort);
-    }
-  }
+    },
+    { signal: options.signal }
+  );
 }
 
 async function probeTokenBudget(
@@ -841,6 +1168,7 @@ export function classifyCloudError(
   stage: 'triage' | 'escalation'
 ): CloudDegradationInfo {
   const rawMessage = err instanceof Error ? err.message : String(err);
+  const rateLimit = classifyRateLimitError(err);
   let kind: CloudErrorKind = 'unknown';
 
   if (
@@ -849,8 +1177,10 @@ export function classifyCloudError(
     )
   ) {
     kind = 'app_check_401';
+  } else if (rateLimit.isRateLimit) {
+    kind = rateLimit.scope === 'rpd' ? 'rate_limit_rpd' : 'rate_limit_rpm';
   } else if (
-    /fetch-error|failed to fetch|network|enotfound|econnrefused|timeout|403|429|5\d\d/i.test(
+    /fetch-error|failed to fetch|network|enotfound|econnrefused|timeout|403|5\d\d/i.test(
       rawMessage
     )
   ) {
@@ -865,6 +1195,29 @@ export function classifyCloudError(
         'Cloud Gemini rejected the request (401 Firebase App Check token missing or invalid).',
       actionHint:
         'Set VITE_APPCHECK_RECAPTCHA_SITE_KEY (and register your debug token in Firebase Console) or switch to Sandbox Simulation.',
+      rawMessage
+    };
+  }
+
+  if (kind === 'rate_limit_rpd') {
+    return {
+      kind,
+      stage,
+      summary: 'Daily Gemini API quota (RPD) has been reached.',
+      actionHint:
+        'Your daily request quota is exhausted. Switch to Local Heuristic / Sandbox Simulation, or try again tomorrow.',
+      rawMessage
+    };
+  }
+
+  if (kind === 'rate_limit_rpm') {
+    return {
+      kind,
+      stage,
+      summary:
+        'We are currently experiencing a lot of requests. Please wait a few seconds and try again.',
+      actionHint:
+        'Wait a few seconds and retry Cloud AI, or continue with Local Heuristic findings.',
       rawMessage
     };
   }
@@ -900,6 +1253,43 @@ export function classifyCloudError(
  *      (deduplicated automatically if Stage 1 already executed in Cloud)
  */
 export async function runHybridDocumentAnalysis(
+  rawDocumentText: string,
+  options: RouterOptions
+): Promise<HybridExecutionReport> {
+  const inflightKey = hashCacheKey(
+    [
+      rawDocumentText,
+      options.policyMode,
+      String(options.runCloudEscalation),
+      String(Boolean(options.enableSemanticPii)),
+      String(options.isOnline),
+      String(options.useSimulatedSandbox),
+      options.chromeNanoAvailability,
+      options.cloudModelName
+    ].join('|')
+  );
+
+  if (!options.bypassCache) {
+    const existing = inFlightAnalyses.get(inflightKey);
+    if (existing) {
+      return existing;
+    }
+  }
+
+  const runPromise = executeHybridDocumentAnalysis(rawDocumentText, options);
+  if (!options.bypassCache) {
+    inFlightAnalyses.set(inflightKey, runPromise);
+  }
+  try {
+    return await runPromise;
+  } finally {
+    if (inFlightAnalyses.get(inflightKey) === runPromise) {
+      inFlightAnalyses.delete(inflightKey);
+    }
+  }
+}
+
+async function executeHybridDocumentAnalysis(
   rawDocumentText: string,
   options: RouterOptions
 ): Promise<HybridExecutionReport> {
@@ -1038,11 +1428,37 @@ export async function runHybridDocumentAnalysis(
     }
   }
 
+  const escalateExtremeDocToCloud =
+    options.policyMode === 'prefer_on_device' &&
+    options.isOnline &&
+    redaction.redactedText.length > 48000;
+  const stage1PolicyMode: HybridPolicyMode = escalateExtremeDocToCloud
+    ? 'only_in_cloud'
+    : options.policyMode;
+
   // Smart chunking & token budget awareness
+  const isStage1Cloud = stage1PolicyMode === 'only_in_cloud';
+  const isNanoFirstPolicy =
+    stage1PolicyMode === 'prefer_on_device' ||
+    stage1PolicyMode === 'only_on_device';
+  const effectiveMaxCharsPerChunk =
+    options.maxCharsPerChunk ??
+    (isStage1Cloud
+      ? CLOUD_ESCALATION_MAX_CHARS
+      : isNanoFirstPolicy
+        ? DEFAULT_NANO_CHUNK_CHARS
+        : DEFAULT_TRIAGE_CHUNK_CHARS);
+  const effectiveMaxChunks =
+    options.maxChunks ??
+    (isStage1Cloud
+      ? 1
+      : isNanoFirstPolicy
+        ? Number.POSITIVE_INFINITY
+        : DEFAULT_MAX_CHUNKS);
   const chunked = chunkDocumentText(
     redaction.redactedText,
-    options.maxCharsPerChunk ?? DEFAULT_TRIAGE_CHUNK_CHARS,
-    options.maxChunks ?? DEFAULT_MAX_CHUNKS
+    effectiveMaxCharsPerChunk,
+    effectiveMaxChunks
   );
 
   let chunkInfo: DocumentChunkInfo = {
@@ -1068,14 +1484,6 @@ export async function runHybridDocumentAnalysis(
   let simulatedStage1WasCloud = false;
 
   const triageStart = now();
-
-  const escalateLargeDocToCloud =
-    options.policyMode === 'prefer_on_device' &&
-    options.isOnline &&
-    redaction.redactedText.length > 12000;
-  const stage1PolicyMode: HybridPolicyMode = escalateLargeDocToCloud
-    ? 'only_in_cloud'
-    : options.policyMode;
 
   if (options.modelFactory && !options.useSimulatedSandbox) {
     const executeStage1 = async (
@@ -1212,8 +1620,8 @@ export async function runHybridDocumentAnalysis(
           }
         : extractTokenStats(combinedPromptText, combinedOutputText);
 
-      const fallbackReason = escalateLargeDocToCloud
-        ? 'Document exceeds on-device Nano context budget (>12K chars); escalated to Cloud Gemini for full-context accuracy.'
+      const fallbackReason = escalateExtremeDocToCloud
+        ? 'Document exceeds on-device Nano 4-chunk budget (>48K chars); escalated to Cloud Gemini (1M context) for full-document speed and accuracy.'
         : options.policyMode === 'prefer_on_device' && resolvedSource === 'in_cloud'
           ? `Chrome Gemini Nano status was "${options.chromeNanoAvailability}"; Firebase AI Logic automatically fell back to ${options.cloudModelName}.`
           : options.policyMode === 'prefer_in_cloud' && resolvedSource === 'on_device'
@@ -1338,12 +1746,12 @@ export async function runHybridDocumentAnalysis(
       }
     } else {
       // prefer_on_device
-      if (escalateLargeDocToCloud) {
+      if (escalateExtremeDocToCloud) {
         badge = 'SIMULATED CLOUD';
         modelName = `Sandbox: ${options.cloudModelName}`;
         simulatedStage1WasCloud = true;
         fallbackReason =
-          'Document exceeds on-device Nano context budget (>12K chars); escalated to Cloud Gemini for full-context accuracy.';
+          'Document exceeds on-device Nano 4-chunk budget (>48K chars); escalated to Cloud Gemini (1M context) for full-document speed and accuracy.';
       } else if (canRunOnDevice) {
         badge = 'SIMULATED ON-DEVICE';
         modelName = 'Sandbox: Gemini Nano (On-Device)';
@@ -1425,39 +1833,87 @@ export async function runHybridDocumentAnalysis(
         'Browser is currently offline. Cloud escalation skipped; Stage 1 on-device/local analysis preserved.';
     } else if (stage1AlreadyInCloud) {
       const dedupReason = `Stage 2 Cloud Escalation deduplicated: Stage 1 already executed in Cloud (${options.cloudModelName}) with full cross-clause schema.`;
-      escalationBlockedReason = dedupReason;
       triageTelemetry.deduplicated = true;
       triageTelemetry.note = dedupReason;
       notes.push(dedupReason);
     } else if (options.modelFactory && !options.useSimulatedSandbox) {
       const escStart = now();
-      if (redaction.redactedText.length > 40000) {
-        chunkInfo = { ...chunkInfo, wasTruncated: true };
+      const batches =
+        redaction.redactedText.length > CLOUD_ESCALATION_MAX_CHARS
+          ? splitDocumentIntoCloudBatches(
+              redaction.redactedText,
+              CLOUD_ESCALATION_BATCH_CHARS
+            )
+          : [redaction.redactedText];
+
+      if (batches.length > 1) {
+        chunkInfo = {
+          ...chunkInfo,
+          wasChunked: true,
+          chunkCount: Math.max(chunkInfo.chunkCount, batches.length)
+        };
         notes.push(
-          'Stage 2 Cloud Escalation input was truncated at 40,000 characters.'
+          `Stage 2 Cloud Escalation batched ${redaction.redactedText.length.toLocaleString()}-character document into ${batches.length} chunks (~${CLOUD_ESCALATION_BATCH_CHARS.toLocaleString()} chars each) for 100% coverage.`
         );
       }
-      const escPrompt = buildEscalationPrompt(redaction.redactedText, triage);
-      const escRequest = buildMultimodalContentParts(
-        escPrompt,
-        options.inlineAttachments
-      );
+
       try {
         const cloudModel = options.modelFactory(
           'only_in_cloud',
           'document_analysis'
         );
-        const { response: escRes, streamed } = await invokeModelWithStreaming(
-          cloudModel,
-          escRequest,
-          {
-            signal: options.signal,
-            onStreamChunk: options.onStreamChunk,
-            stage: 'escalation'
+        const CLOUD_ESCALATION_TIMEOUT_MS = 120000;
+        const batchAnalyses: DocumentAnalysisResult[] = [];
+        let totalPromptTokens = 0;
+        let totalCandidateTokens = 0;
+        let totalTokens = 0;
+        let anyStreamed = false;
+        let tokenCountSource: 'usage_metadata' | 'estimated' = 'estimated';
+
+        for (const batchText of batches) {
+          const escPrompt = buildEscalationPrompt(batchText, triage);
+          const escRequest = buildMultimodalContentParts(
+            escPrompt,
+            options.inlineAttachments
+          );
+          let escTimerId: ReturnType<typeof setTimeout> | undefined;
+          const escTimeoutPromise = new Promise<never>((_, reject) => {
+            escTimerId = setTimeout(() => {
+              reject(
+                new Error(
+                  `Stage 2 Cloud Escalation timed out after ${CLOUD_ESCALATION_TIMEOUT_MS}ms.`
+                )
+              );
+            }, CLOUD_ESCALATION_TIMEOUT_MS);
+          });
+          const { response: escRes, streamed } = await Promise.race([
+            invokeModelWithStreaming(cloudModel, escRequest, {
+              signal: options.signal,
+              onStreamChunk: options.onStreamChunk,
+              stage: 'escalation',
+              timeoutMs: CLOUD_ESCALATION_TIMEOUT_MS
+            }),
+            escTimeoutPromise
+          ]).finally(() => {
+            if (escTimerId !== undefined) clearTimeout(escTimerId);
+          });
+          const rawEsc = escRes.text();
+          batchAnalyses.push(parseStructuredAnalysis(rawEsc, batchText));
+          const batchStats = extractTokenStats(
+            escPrompt,
+            rawEsc,
+            escRes.usageMetadata
+          );
+          totalPromptTokens += batchStats.promptTokens;
+          totalCandidateTokens += batchStats.candidateTokens;
+          totalTokens += batchStats.totalTokens;
+          if (batchStats.tokenCountSource === 'usage_metadata') {
+            tokenCountSource = 'usage_metadata';
           }
-        );
-        const rawEsc = escRes.text();
-        escalation = parseStructuredAnalysis(rawEsc, redaction.redactedText);
+          if (streamed) anyStreamed = true;
+        }
+
+        escalation = mergeCloudBatchAnalyses(batchAnalyses);
         escalationTelemetry = {
           stage: 'escalation',
           badge: 'CLOUD ESCALATION',
@@ -1465,9 +1921,12 @@ export async function runHybridDocumentAnalysis(
           inferenceSource: 'in_cloud',
           modelName: options.cloudModelName,
           latencyMs: Math.max(1, Math.round(now() - escStart)),
-          ...extractTokenStats(escPrompt, rawEsc, escRes.usageMetadata),
+          promptTokens: totalPromptTokens,
+          candidateTokens: totalCandidateTokens,
+          totalTokens,
+          tokenCountSource,
           piiMaskedBeforeInference: redaction.totalMasked,
-          streamed,
+          streamed: anyStreamed,
           chunkCount: chunkInfo.chunkCount,
           estimatedTokens: chunkInfo.estimatedTokens,
           wasChunked: chunkInfo.wasChunked,
@@ -1477,25 +1936,7 @@ export async function runHybridDocumentAnalysis(
         if (isAbortError(err)) throw err;
         const escDegradation = classifyCloudError(err, 'escalation');
         cloudDegradation = cloudDegradation ?? escDegradation;
-        escalationBlockedReason = `${escDegradation.summary} ${escDegradation.actionHint} Preserved local Stage 1 & deterministic cross-clause findings.`;
-
-        if (triageTelemetry.inferenceSource === 'on_device') {
-          escalation = buildSimulatedCloudEscalation(triage, redaction.redactedText);
-          const serialized = JSON.stringify(escalation);
-          escalationTelemetry = {
-            stage: 'escalation',
-            badge: 'LOCAL HEURISTIC',
-            requestedMode: 'only_in_cloud',
-            inferenceSource: 'local_heuristic',
-            modelName: 'Local Cross-Clause Fallback',
-            latencyMs: Math.max(1, Math.round(now() - escStart)),
-            ...extractTokenStats(escPrompt, serialized),
-            piiMaskedBeforeInference: redaction.totalMasked,
-            fallbackReason: escDegradation.summary,
-            streamed: false,
-            timestamp: new Date().toISOString()
-          };
-        }
+        escalationBlockedReason = `${escDegradation.summary} ${escDegradation.actionHint} Preserved local Stage 1 findings; retry Cloud AI Stage 2 when ready.`;
       }
     } else if (options.useSimulatedSandbox) {
       const escStart = now();

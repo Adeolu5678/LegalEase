@@ -3,11 +3,13 @@ import {
   buildTriagePrompt,
   chunkDocumentText,
   classifyCloudError,
+  classifyRateLimitError,
   clearHybridAnalysisCache,
   computeHybridDelta,
   createClauseNegotiator,
   extractCuadHints,
   extractDefinedTerms,
+  invokeWithRateLimitRetry,
   negotiateClauseTurn,
   probeChromeNanoAvailability,
   runHybridDocumentAnalysis,
@@ -201,7 +203,7 @@ describe('runHybridDocumentAnalysis', () => {
     expect(promptsSent).toHaveLength(1);
     expect(report.escalation).toBeNull();
     expect(report.escalationTelemetry).toBeNull();
-    expect(report.escalationBlockedReason).toContain('deduplicated');
+    expect(report.escalationBlockedReason).toBeUndefined();
     expect(report.notes.some((n) => n.includes('deduplicated'))).toBe(true);
   });
 
@@ -555,8 +557,9 @@ describe('runHybridDocumentAnalysis', () => {
     });
 
     expect(report.triageTelemetry.badge).toBe('ON-DEVICE');
-    expect(report.escalationTelemetry?.badge).toBe('LOCAL HEURISTIC');
-    expect(report.escalation?.crossClauseFindings.length).toBeGreaterThanOrEqual(1);
+    expect(report.escalationTelemetry).toBeNull();
+    expect(report.escalation).toBeNull();
+    expect(report.escalationBlockedReason).toContain('401 Firebase App Check');
     expect(report.cloudDegradation?.kind).toBe('app_check_401');
     expect(report.cloudDegradation?.stage).toBe('escalation');
   });
@@ -811,5 +814,101 @@ describe('hybridRouter pure engine improvements', () => {
     const reply = await negotiator.sendMessage('How should we counter this?');
     expect(reply.inferenceSource).toBe('local_heuristic');
     expect(reply.text).toContain('Liability Cap');
+  });
+});
+
+describe('429 rate-limit classification and retry handling', () => {
+  it('distinguishes per-minute (RPM/TPM) from daily (RPD) 429s and parses retryDelay', () => {
+    const rpmErr = Object.assign(
+      new Error('429 RESOURCE_EXHAUSTED: Quota exceeded for requests per minute. Please retry in 7.5s'),
+      { status: 429 }
+    );
+    expect(classifyRateLimitError(rpmErr)).toEqual({
+      isRateLimit: true,
+      scope: 'rpm',
+      retryDelayMs: 7500
+    });
+
+    const rpdErr = new Error(
+      '429 RESOURCE_EXHAUSTED: Quota exceeded for quota metric GenerateRequestsPerDayPerProjectPerModel'
+    );
+    expect(classifyRateLimitError(rpdErr)).toEqual({
+      isRateLimit: true,
+      scope: 'rpd',
+      retryDelayMs: null
+    });
+
+    expect(classifyRateLimitError(new Error('500 Internal Server Error'))).toEqual({
+      isRateLimit: false,
+      scope: null,
+      retryDelayMs: null
+    });
+  });
+
+  it('retries per-minute 429s with backoff/retryDelay and succeeds when subsequent attempt passes', async () => {
+    const sleepCalls: number[] = [];
+    let attempts = 0;
+    const result = await invokeWithRateLimitRetry(
+      async () => {
+        attempts += 1;
+        if (attempts < 3) {
+          throw new Error('429 Too Many Requests: retryDelay: "6s"');
+        }
+        return 'ok';
+      },
+      {
+        maxRetries: 2,
+        sleep: async (ms) => {
+          sleepCalls.push(ms);
+        }
+      }
+    );
+
+    expect(result).toBe('ok');
+    expect(attempts).toBe(3);
+    expect(sleepCalls).toHaveLength(2);
+    expect(sleepCalls[0]).toBeGreaterThanOrEqual(6000);
+    expect(sleepCalls[0]).toBeLessThan(7000);
+  });
+
+  it('fails fast on daily (RPD) 429s without wasting retries', async () => {
+    const sleepCalls: number[] = [];
+    let attempts = 0;
+
+    await expect(
+      invokeWithRateLimitRetry(
+        async () => {
+          attempts += 1;
+          throw new Error('429 Quota exceeded: requests per day limit reached');
+        },
+        {
+          maxRetries: 3,
+          sleep: async (ms) => {
+            sleepCalls.push(ms);
+          }
+        }
+      )
+    ).rejects.toThrow(/requests per day/i);
+
+    expect(attempts).toBe(1);
+    expect(sleepCalls).toHaveLength(0);
+  });
+
+  it('surfaces friendly messages in classifyCloudError for RPM vs RPD 429s', () => {
+    const rpmInfo = classifyCloudError(
+      new Error('429 Too Many Requests (RPM)'),
+      'escalation'
+    );
+    expect(rpmInfo.kind).toBe('rate_limit_rpm');
+    expect(rpmInfo.summary).toBe(
+      'We are currently experiencing a lot of requests. Please wait a few seconds and try again.'
+    );
+
+    const rpdInfo = classifyCloudError(
+      new Error('429 RESOURCE_EXHAUSTED: daily quota exceeded (RPD)'),
+      'escalation'
+    );
+    expect(rpdInfo.kind).toBe('rate_limit_rpd');
+    expect(rpdInfo.summary).toContain('Daily Gemini API quota (RPD) has been reached');
   });
 });

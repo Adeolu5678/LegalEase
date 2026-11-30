@@ -106,7 +106,7 @@ describe('firebaseClient startup, model caching, and App Check resilience', () =
     expect(handle).not.toBeNull();
     expect(handle?.status.configured).toBe(true);
     expect(handle?.status.projectId).toBe('localshield-hybrid-ai-5678');
-    expect(handle?.status.cloudModel).toBe('gemini-2.5-flash-lite');
+    expect(handle?.status.cloudModel).toBe('gemini-3.5-flash-lite');
     expect(handle?.status.appCheck.initialized).toBe(true);
     expect(handle?.status.appCheck.mode).toBe('recaptcha-enterprise');
     expect(getTokenMock).not.toHaveBeenCalled();

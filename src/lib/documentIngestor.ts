@@ -88,7 +88,7 @@ async function extractPdfTextLocally(
   pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
 
   const loadingTask = pdfjsLib.getDocument({
-    data: new Uint8Array(arrayBuffer)
+    data: new Uint8Array(arrayBuffer.slice(0))
   });
   const pdf = await loadingTask.promise;
   const pageTexts: string[] = [];
@@ -174,8 +174,10 @@ export async function ingestUploadedFile(
 
   // 2. PDF -> local pdfjs-dist extraction with bundled worker
   if (ext === 'pdf' || mime === 'application/pdf') {
-    const buffer = await readFileAsArrayBuffer(file);
-    const { text, pageCount } = await extractPdfTextLocally(buffer);
+    const bytes = new Uint8Array(await readFileAsArrayBuffer(file));
+    const { text, pageCount } = await extractPdfTextLocally(
+      bytes.buffer.slice(0)
+    );
     if (text.trim().length === 0) {
       throw new Error(
         `No selectable text found in "${file.name}" (it may be a scanned/image-only PDF). Please upload a screenshot or image (.png/.jpg) for multimodal OCR.`
@@ -192,7 +194,7 @@ export async function ingestUploadedFile(
         charCount: text.length
       },
       text,
-      originalBuffer: buffer
+      originalBuffer: bytes.buffer
     };
   }
 
