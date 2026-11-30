@@ -50,7 +50,7 @@ Founders, security engineers, and legal reviewers paste confidential contracts, 
 
 - [ ] **GitHub Repository Public** with root Apache-2.0 `LICENSE` file.
 - [ ] **Zero Secrets Committed:** Verify `.env` is gitignored and only `.env.example` is tracked.
-- [ ] **Live Web / Chrome Demo URL** deployed (`https://localshield.nuelbuilds.dev` and `https://build-hybrid-ai.vercel.app`) with App Check verified on both domains.
+- [ ] **Live Web / Chrome Demo URL** deployed (`https://legalease.nuelbuilds.dev`) with App Check verified.
 - [ ] **<= 3-Minute Demo Video** uploaded to YouTube (public or unlisted) showing Stage 0/0.5 PII vault, `ON-DEVICE` + `CLOUD FALLBACK` / `CLOUD ESCALATION` telemetry, offline PWA reload, and Chrome Side-Panel Extension.
 - [ ] **Built With Tags on Devpost:** `firebase`, `firebase-ai-logic`, `gemini-nano`, `gemini-api`, `firebase-app-check`, `react`, `typescript`, `chrome-built-in-ai`, `pwa`, `chrome-extension`.
 - [ ] **Track Selection:** Submit under **Web / Chrome** (eligible for Best Web/Chrome \$3,000 + Grand Prize \$10,000) before `2026-11-30 22:00 UTC`.
