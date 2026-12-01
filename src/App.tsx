@@ -1,5 +1,6 @@
 import {
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -183,11 +184,19 @@ export function App() {
 
   useEffect(() => {
     if (!expandedClauseId) return;
-    const mark = document.querySelector<HTMLElement>(
-      `.grammarly-doc-pane mark[data-clause-id="${expandedClauseId}"]`
+    const pane = document.querySelector<HTMLElement>('.grammarly-doc-pane');
+    const mark = pane?.querySelector<HTMLElement>(
+      `mark[data-clause-id="${expandedClauseId}"]`
     );
-    if (!mark) return;
-    mark.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    if (!pane || !mark) return;
+    const paneRect = pane.getBoundingClientRect();
+    const markRect = mark.getBoundingClientRect();
+    const targetTop =
+      pane.scrollTop +
+      (markRect.top - paneRect.top) -
+      pane.clientHeight / 2 +
+      markRect.height / 2;
+    pane.scrollTo({ top: Math.max(0, targetTop), behavior: 'smooth' });
     mark.classList.add('is-pulsing');
     const timer = window.setTimeout(() => {
       mark.classList.remove('is-pulsing');
@@ -982,10 +991,47 @@ export function App() {
     return deduped.filter((clause) => clause.severity === severityFilter);
   }, [activeAnalysis, severityFilter]);
 
+  const scrollAnchorRef = useRef<{ id: string; top: number } | null>(null);
+
+  const captureClauseAnchor = (clauseId: string) => {
+    const el = document.getElementById(`clause-card-${clauseId}`);
+    if (!el) return;
+    scrollAnchorRef.current = {
+      id: clauseId,
+      top: el.getBoundingClientRect().top,
+    };
+  };
+
+  useLayoutEffect(() => {
+    const anchor = scrollAnchorRef.current;
+    if (!anchor) return;
+    scrollAnchorRef.current = null;
+    const el = document.getElementById(`clause-card-${anchor.id}`);
+    if (!el) return;
+    const delta = el.getBoundingClientRect().top - anchor.top;
+    if (Math.abs(delta) < 0.5) return;
+
+    let parent: HTMLElement | null = el.parentElement;
+    while (parent) {
+      const style = window.getComputedStyle(parent);
+      const overflowY = style.overflowY;
+      if (
+        (overflowY === 'auto' || overflowY === 'scroll') &&
+        parent.scrollHeight > parent.clientHeight
+      ) {
+        parent.scrollTop += delta;
+        return;
+      }
+      parent = parent.parentElement;
+    }
+    window.scrollBy(0, delta);
+  }, [expandedClauseId, clauseDecisions]);
+
   const handleClauseDecisionChange = (
     clauseId: string,
     next: ClauseRedlineDecision
   ) => {
+    captureClauseAnchor(clauseId);
     if (next.status !== 'pending') {
       setExpandedClauseId((curr) => (curr === clauseId ? null : curr));
     }
@@ -2474,11 +2520,12 @@ export function App() {
                                 deltaBadge={clauseDeltaMap[clause.id]}
                                 isExpanded={expandedClauseId === clause.id}
                                 isSelected={expandedClauseId === clause.id}
-                                onToggleExpand={() =>
+                                onToggleExpand={() => {
+                                  captureClauseAnchor(clause.id);
                                   setExpandedClauseId((prev) =>
                                     prev === clause.id ? null : clause.id
-                                  )
-                                }
+                                  );
+                                }}
                                 onDecisionChange={handleClauseDecisionChange}
                                 onOpenNegotiate={setNegotiatingClause}
                               />

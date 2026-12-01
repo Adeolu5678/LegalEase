@@ -3484,3 +3484,227 @@ header .status-pill,
   opacity: 0.2;
   pointer-events: none;
 }
+
+/* ==========================================================================
+   Negotiate Modal (LegalEase Design System)
+   ========================================================================== */
+
+.negotiate-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(17, 24, 39, 0.38);
+  backdrop-filter: blur(4px);
+  z-index: 80;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  overscroll-behavior: contain;
+}
+
+.negotiate-modal-panel {
+  width: min(680px, 100%);
+  max-height: 88vh;
+  background: var(--bg-surface, var(--surface));
+  color: var(--ink, var(--text));
+  border: 1px solid var(--border-subtle, var(--border));
+  border-radius: 16px;
+  box-shadow: 0 24px 60px rgba(17, 24, 39, 0.18);
+  padding: 22px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.negotiate-modal-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.negotiate-title-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+
+.negotiate-modal-title {
+  margin: 0;
+  font-size: 1.08rem;
+  font-weight: 700;
+  color: var(--ink, var(--text));
+}
+
+.negotiate-modal-subtitle {
+  margin: 4px 0 0;
+}
+
+.negotiate-btn {
+  border-radius: 10px !important;
+  padding: 8px 14px !important;
+  font-size: 0.84rem !important;
+  white-space: nowrap;
+}
+
+.negotiate-clause-context {
+  background: var(--bg-paper, var(--bg));
+  border: 1px solid var(--border-subtle, var(--border));
+  border-radius: 12px;
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.negotiate-context-item {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.negotiate-context-label {
+  font-size: 0.72rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--text-secondary, #52525b);
+}
+
+.negotiate-context-body {
+  margin: 0;
+  font-size: 0.85rem;
+  line-height: 1.5;
+  color: var(--ink, var(--text));
+}
+
+.negotiate-email-box {
+  background: var(--bg-paper, var(--bg));
+  border: 1px solid var(--border-subtle, var(--border));
+  border-radius: 12px;
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.negotiate-email-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.negotiate-email-preview {
+  margin: 0;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-family: inherit;
+  font-size: 0.84rem;
+  line-height: 1.55;
+  color: var(--ink, var(--text));
+  max-height: 150px;
+  overflow-y: auto;
+}
+
+.negotiate-quick-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.negotiate-chip {
+  background: var(--bg-paper, var(--bg));
+  border: 1px solid var(--border-subtle, var(--border));
+  border-radius: 10px;
+  padding: 6px 11px;
+  font-size: 0.8rem;
+  font-weight: 500;
+  color: var(--ink, var(--text));
+  cursor: pointer;
+  transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+
+.negotiate-chip:hover:not(:disabled) {
+  border-color: var(--accent-emerald, #0b4f3a);
+  color: var(--accent-emerald, #0b4f3a);
+}
+
+.negotiate-chip:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.negotiate-messages {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  max-height: 220px;
+  overflow-y: auto;
+}
+
+.negotiate-empty {
+  margin: 0;
+  padding: 8px 0;
+}
+
+.negotiate-bubble {
+  border-radius: 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--border-subtle, var(--border));
+  background: var(--bg-paper, var(--bg));
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.negotiate-bubble-user {
+  border-color: rgba(11, 79, 58, 0.25);
+}
+
+.negotiate-bubble-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 0.72rem;
+  color: var(--text-secondary, #52525b);
+}
+
+.negotiate-bubble-text {
+  font-size: 0.85rem;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  color: var(--ink, var(--text));
+}
+
+.negotiate-bubble-actions {
+  display: flex;
+  justify-content: flex-end;
+  padding-top: 2px;
+}
+
+.negotiate-input-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.negotiate-input {
+  flex: 1;
+  min-width: 0;
+  background: var(--bg-paper, var(--bg));
+  border: 1px solid var(--border-subtle, var(--border));
+  border-radius: 10px;
+  padding: 9px 12px;
+  font-size: 0.86rem;
+  color: var(--ink, var(--text));
+}
+
+.negotiate-input:focus {
+  outline: 2px solid var(--accent-emerald, #0b4f3a);
+  outline-offset: 1px;
+}

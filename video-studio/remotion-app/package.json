@@ -1,0 +1,18 @@
+{
+  "name": "legalease-launch-video",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "build": "remotion render src/index.ts LegalEaseLaunch ../out/LegalEase\\ Launch.mp4"
+  },
+  "dependencies": {
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0",
+    "remotion": "^4.0.0",
+    "@remotion/cli": "^4.0.0"
+  },
+  "devDependencies": {
+    "@types/react": "^19.0.0",
+    "typescript": "^5.7.0"
+  }
+}

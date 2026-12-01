@@ -1,0 +1,8 @@
+Drop any contract into LegalEase. Unlike generic AI chatbots that see all your private details and aren't built like a lawyer, LegalEase runs on your device first using Google's Gemini Nano.
+When a document is too large, it escalates to Cloud Gemini, but all your private details are stripped out before anything leaves your device.
+You get a clear risk report where you can jump straight to every highlighted clause, accept or edit suggested changes, or negotiate any clause in one click.
+
+Ready to finalize? Just snap a photo of your signature and auto-sign the contract right in your browser.
+You can also save your details in a device-locked profile. Nothing is ever sent to the cloud, so you can autofill forms and replace contract placeholders in seconds, protected even if someone else touches your device.
+
+No internet? No problem. Because Gemini Nano runs locally on your device, you can use the entire app and all of its features completely offline, while keeping your past reviews private on your machine.

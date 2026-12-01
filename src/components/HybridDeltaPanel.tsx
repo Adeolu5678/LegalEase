@@ -84,8 +84,7 @@ export function HybridDeltaPanel({
     >
       <div className="delta-header">
         <div>
-          <span className="telemetry-label">Hybrid AI Value Delta</span>
-          <h3>Stage 1 (On-Device) vs. Stage 2 (Cloud Synthesis)</h3>
+          <h3 style={{ fontSize: '1.05rem' }}>Analysis Overview</h3>
         </div>
       </div>
 

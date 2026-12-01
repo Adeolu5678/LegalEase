@@ -75,6 +75,7 @@ export function ClauseNegotiationDrawer({
   const [streamingText, setStreamingText] = useState('');
   const [errorText, setErrorText] = useState<string | null>(null);
   const [appliedIndex, setAppliedIndex] = useState<number | null>(null);
+  const [copiedMessage, setCopiedMessage] = useState(false);
 
   const negotiatorRef = useRef<ClauseNegotiator | null>(null);
   const abortRef = useRef<AbortController | null>(null);
@@ -181,9 +182,40 @@ export function ClauseNegotiationDrawer({
     setTimeout(() => setAppliedIndex(null), 2000);
   };
 
+  const latestModelReply = [...messages]
+    .reverse()
+    .find((m) => m.role === 'model')?.text;
+
+  const readyToSendMessage =
+    latestModelReply?.trim() ||
+    [
+      `Subject: Proposed Redline — ${clause.title} (${clause.id})`,
+      '',
+      'Hi team,',
+      '',
+      `During our review, we flagged "${clause.title}" (${clause.severity.toUpperCase()} risk):`,
+      `"${clause.excerpt}"`,
+      '',
+      'Proposed Redline:',
+      clause.redlineProposal,
+      '',
+      'Please let us know if this revision works so we can proceed to signature.',
+      'Best regards'
+    ].join('\n');
+
+  const handleCopyMessage = async () => {
+    try {
+      await navigator.clipboard.writeText(readyToSendMessage);
+      setCopiedMessage(true);
+      setTimeout(() => setCopiedMessage(false), 2000);
+    } catch {
+      setErrorText('Unable to copy to clipboard.');
+    }
+  };
+
   return (
     <div
-      className="drawer-backdrop"
+      className="negotiate-modal-backdrop"
       onClick={(event) => {
         if (event.target === event.currentTarget) {
           onClose();
@@ -193,10 +225,10 @@ export function ClauseNegotiationDrawer({
       aria-modal="true"
       aria-label={`Negotiate ${clause.title}`}
     >
-      <div className="drawer-panel">
-        <div className="drawer-header">
+      <div className="negotiate-modal-panel">
+        <div className="negotiate-modal-header">
           <div>
-            <div className="drawer-title-row">
+            <div className="negotiate-title-row">
               <span className="badge badge-sky mono">
                 {effectiveMode.toUpperCase()}
               </span>
@@ -205,15 +237,14 @@ export function ClauseNegotiationDrawer({
               </span>
               <span className="muted-sm mono">{clause.id}</span>
             </div>
-            <h3>Negotiate: {clause.title}</h3>
-            <p className="muted-sm">
-              Multi-turn <code>startChat()</code> session strictly against the
-              PII-redacted document vault.
+            <h3 className="negotiate-modal-title">Negotiate: {clause.title}</h3>
+            <p className="muted-sm negotiate-modal-subtitle">
+              Multi-turn <code>startChat()</code> session against the PII-redacted vault.
             </p>
           </div>
           <button
             type="button"
-            className="btn-inline"
+            className="btn-secondary negotiate-btn"
             onClick={() => {
               abortRef.current?.abort();
               onClose();
@@ -223,21 +254,39 @@ export function ClauseNegotiationDrawer({
           </button>
         </div>
 
-        <div className="drawer-clause-context">
-          <div className="muted-sm">
-            <strong>Excerpt:</strong> “{clause.excerpt}”
+        <div className="negotiate-clause-context">
+          <div className="negotiate-context-item">
+            <span className="negotiate-context-label">Excerpt</span>
+            <p className="negotiate-context-body">“{clause.excerpt}”</p>
           </div>
-          <div className="muted-sm">
-            <strong>Baseline Redline:</strong> {clause.redlineProposal}
+          <div className="negotiate-context-item">
+            <span className="negotiate-context-label">Baseline Redline</span>
+            <p className="negotiate-context-body">{clause.redlineProposal}</p>
           </div>
         </div>
 
-        <div className="quick-chips-row">
+        <div className="negotiate-email-box">
+          <div className="negotiate-email-head">
+            <span className="negotiate-context-label">
+              Ready-to-Send Negotiation Message
+            </span>
+            <button
+              type="button"
+              className="btn-primary negotiate-btn"
+              onClick={() => void handleCopyMessage()}
+            >
+              {copiedMessage ? 'Copied Message' : 'Copy Message'}
+            </button>
+          </div>
+          <pre className="negotiate-email-preview">{readyToSendMessage}</pre>
+        </div>
+
+        <div className="negotiate-quick-chips">
           {QUICK_ACTIONS.map((action) => (
             <button
               key={action.label}
               type="button"
-              className="sample-pill"
+              className="negotiate-chip"
               disabled={isSending}
               onClick={() => void sendPrompt(action.prompt)}
             >
@@ -246,9 +295,9 @@ export function ClauseNegotiationDrawer({
           ))}
         </div>
 
-        <div className="drawer-messages" aria-live="polite">
+        <div className="negotiate-messages" aria-live="polite">
           {messages.length === 0 && !isSending && (
-            <p className="muted-sm drawer-empty">
+            <p className="muted-sm negotiate-empty">
               Select a quick-action chip above or ask for a tailored counter-proposal,
               fallback cap, or negotiation talking point.
             </p>
@@ -259,9 +308,9 @@ export function ClauseNegotiationDrawer({
             return (
               <div
                 key={`${msg.timestamp}-${idx}`}
-                className={`chat-bubble chat-${msg.role}`}
+                className={`negotiate-bubble negotiate-bubble-${msg.role}`}
               >
-                <div className="chat-bubble-head">
+                <div className="negotiate-bubble-head">
                   <span className="mono">
                     {msg.role === 'user' ? 'YOU' : 'LOCALSHIELD NEGOTIATOR'}
                   </span>
@@ -269,12 +318,12 @@ export function ClauseNegotiationDrawer({
                     <span className={route.className}>{route.label}</span>
                   )}
                 </div>
-                <div className="chat-bubble-text">{msg.text}</div>
+                <div className="negotiate-bubble-text">{msg.text}</div>
                 {msg.role === 'model' && (
-                  <div className="chat-bubble-actions">
+                  <div className="negotiate-bubble-actions">
                     <button
                       type="button"
-                      className="btn-inline btn-inline-emerald"
+                      className="btn-secondary negotiate-btn"
                       onClick={() => handleApply(idx, msg.text)}
                     >
                       {appliedIndex === idx
@@ -288,12 +337,12 @@ export function ClauseNegotiationDrawer({
           })}
 
           {isSending && (
-            <div className="chat-bubble chat-model chat-streaming">
-              <div className="chat-bubble-head">
+            <div className="negotiate-bubble negotiate-bubble-model">
+              <div className="negotiate-bubble-head">
                 <span className="mono">LOCALSHIELD NEGOTIATOR</span>
                 <span className="badge badge-sky">STREAMING...</span>
               </div>
-              <div className="chat-bubble-text">
+              <div className="negotiate-bubble-text">
                 {streamingText || 'Drafting negotiation response...'}
               </div>
             </div>
@@ -307,7 +356,7 @@ export function ClauseNegotiationDrawer({
         )}
 
         <form
-          className="drawer-input-row"
+          className="negotiate-input-row"
           onSubmit={(e) => {
             e.preventDefault();
             void sendPrompt(input);
@@ -315,7 +364,7 @@ export function ClauseNegotiationDrawer({
         >
           <input
             type="text"
-            className="drawer-input"
+            className="negotiate-input"
             value={input}
             onChange={(e) => setInput(e.target.value)}
             placeholder="Ask for a counter-proposal, fallback cap, or risk explanation..."
@@ -324,7 +373,7 @@ export function ClauseNegotiationDrawer({
           {isSending ? (
             <button
               type="button"
-              className="btn-secondary"
+              className="btn-secondary negotiate-btn"
               onClick={() => abortRef.current?.abort()}
             >
               Cancel
@@ -332,7 +381,7 @@ export function ClauseNegotiationDrawer({
           ) : (
             <button
               type="submit"
-              className="btn-primary btn-compact"
+              className="btn-primary negotiate-btn"
               disabled={!input.trim()}
             >
               Send

@@ -1,0 +1,19 @@
+Every day, founders and everyday people sign contracts and click Agree without ever reading the fine print, because hiring a lawyer is expensive and slow.
+That's where LegalEase comes in. It's like having a personal legal assistant who's always on your side, for a fraction of the cost.
+
+Drop any contract into LegalEase. Unlike generic AI chatbots that see all your private details and aren't built like a lawyer, LegalEase runs on your device first using Google's Gemini Nano.
+When a document is too large, it escalates to Cloud Gemini, but all your private details are stripped out before anything leaves your device.
+You get a clear risk report where you can jump straight to every highlighted clause, accept or edit suggested changes, or negotiate any clause in one click.
+
+Ready to finalize? Just snap a photo of your signature and auto-sign the contract right in your browser.
+You can also save your details in a device-locked profile. Nothing is ever sent to the cloud, so you can autofill forms and replace contract placeholders in seconds, protected even if someone else touches your device.
+
+No internet? No problem. Because Gemini Nano runs locally on your device, you can use the entire app and all of its features completely offline, while keeping your past reviews private on your machine.
+
+And wherever you browse, press Alt L to open the LegalEase popup.
+Highlight any confusing sentence or paragraph on any site and get a plain-English explanation instantly.
+Need a contract from scratch? LegalEase asks you for the key details and writes it for you.
+Highlight placeholders in any agreement and swap in your saved, device-locked profile.
+And if you checked a clause days ago and closed the tab, open History, click it, and LegalEase reopens the exact site and scrolls straight back to the exact spot you asked about.
+
+LegalEase. Your personal legal assistant. Private by default, hybrid when you need it.
