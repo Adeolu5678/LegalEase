@@ -2,7 +2,7 @@
 
 **Offline-first, zero-leakage contract, privacy-policy, and technical document risk analyzer powered by **Gemini Nano + Gemini 3.5 Flash-Lite** via Firebase AI Logic Hybrid Inference (`InferenceMode.PREFER_ON_DEVICE` & `ONLY_ON_DEVICE`) and Firebase App Check.**
 
-Built for **#BuildHybridAI 2026** (Web / Chrome PWA + Chrome Side-Panel Extension).
+Offline-first, zero-leakage contract and privacy-policy analyzer powered by on-device Gemini Nano and Cloud Gemini — delivered as an installable Web app and Chrome Extension.
 
 ## Why LegalEase?
 
