@@ -45,11 +45,30 @@ app.*.map.json
 /android/app/release
 
 # Environment & Secrets
-.env
+*.env
+.env.*
+!.env.example
 android/key.properties
 *.jks
 *.keystore
 
+# Local temporary files
+telemetry-id
+temp_deps.txt
+nul
+
+# Firebase Service Account Keys
+*-firebase-adminsdk-*.json
+
 # Firebase config files (optional - uncomment if you don't want to commit)
 # android/app/google-services.json
 # ios/Runner/GoogleService-Info.plist
+
+# Local-only internal/agent/env files
+.agent/handoffs/SESSION-2026-02-23-LEGALMVP.md
+.agent/handoffs/SESSION-2026-02-23-PERSONA.md
+.agent/handoffs/SESSION-2026-02-24-CICD.md
+.agent/handoffs/SESSION-2026-02-24-DESKTOP-COMPLETE.md
+.agent/handoffs/SESSION-2026-02-24-SUBSCRIPTION.md
+.agent/handoffs/SESSION-2026-02-25-TECHDEBT.md
+.agent/handoffs/SESSION-2026-02-25-UIPOLISH.md
