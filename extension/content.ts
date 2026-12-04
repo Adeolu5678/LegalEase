@@ -126,6 +126,8 @@ interface ContentState {
 
 let wasDrawerOpen = false;
 let activeEditableEl: HTMLElement | null = null;
+let lastFocusedEditor: HTMLElement | null = null;
+let lastFocusedRange: Range | null = null;
 let editDebounceTimer: number | null = null;
 
 interface DraftState {
@@ -309,11 +311,62 @@ function getEditableText(el: HTMLElement): string {
 }
 
 function setEditableText(el: HTMLElement, nextText: string): void {
-  if (el instanceof HTMLTextAreaElement) {
+  if (el instanceof HTMLTextAreaElement || el instanceof HTMLInputElement) {
     el.value = nextText;
-  } else {
-    el.innerText = nextText;
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+    return;
   }
+
+  el.focus();
+  const sel = window.getSelection();
+  if (sel) {
+    const range = document.createRange();
+    range.selectNodeContents(el);
+    sel.removeAllRanges();
+    sel.addRange(range);
+  }
+
+  try {
+    const dt = new DataTransfer();
+    dt.setData('text/plain', nextText);
+    const pasteEvent = new ClipboardEvent('paste', {
+      bubbles: true,
+      cancelable: true,
+      clipboardData: dt
+    });
+    el.dispatchEvent(pasteEvent);
+    if ((el.innerText || '').trim() === nextText.trim()) {
+      return;
+    }
+  } catch {
+    // ClipboardEvent constructor may be restricted
+  }
+
+  if (typeof document.execCommand === 'function') {
+    document.execCommand('insertText', false, nextText);
+    if ((el.innerText || '').trim() === nextText.trim()) {
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+      return;
+    }
+  }
+
+  try {
+    const beforeInputEvent = new InputEvent('beforeinput', {
+      bubbles: true,
+      cancelable: true,
+      inputType: 'insertText',
+      data: nextText
+    });
+    el.dispatchEvent(beforeInputEvent);
+    if ((el.innerText || '').trim() === nextText.trim()) {
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+      return;
+    }
+  } catch {
+    // InputEvent may be restricted in some contexts
+  }
+
+  el.innerText = nextText;
   el.dispatchEvent(new Event('input', { bubbles: true }));
 }
 
@@ -365,11 +418,31 @@ mark[data-legalease-id]:hover {
 mark[data-legalease-id].le-mark-pulse {
   animation: leMarkPulse 0.7s ease-in-out 2;
 }
+::highlight(legalease-flag) {
+  background-color: rgba(217, 119, 6, 0.22);
+  color: inherit;
+  text-decoration: underline solid #0B4F3A 2px;
+}
 `;
   (document.head || document.documentElement).appendChild(style);
 }
 
+const cssHighlightRanges = new Map<string, Range>();
+
+function syncCssHighlights(): void {
+  const cssAny = CSS as unknown as { highlights?: Map<string, unknown> };
+  const HighlightCtor = (globalThis as unknown as { Highlight?: new (...ranges: Range[]) => unknown }).Highlight;
+  if (!cssAny?.highlights || !HighlightCtor) return;
+  if (cssHighlightRanges.size === 0) {
+    cssAny.highlights.delete('legalease-flag');
+    return;
+  }
+  cssAny.highlights.set('legalease-flag', new HighlightCtor(...cssHighlightRanges.values()));
+}
+
 function clearInlineHighlights(): void {
+  cssHighlightRanges.clear();
+  syncCssHighlights();
   const marks = document.querySelectorAll('mark[data-legalease-id]');
   marks.forEach((mark) => {
     const parent = mark.parentNode;
@@ -420,6 +493,22 @@ function highlightClauseInDom(
     const range = document.createRange();
     range.setStart(current, idx);
     range.setEnd(current, Math.min(text.length, idx + needle.length));
+
+    const parentEl = current.parentElement;
+    const isInsideEditable = Boolean(
+      parentEl?.isContentEditable || parentEl?.closest('[contenteditable="true"]')
+    );
+    const hasCssHighlights =
+      typeof CSS !== 'undefined' &&
+      'highlights' in CSS &&
+      typeof (globalThis as unknown as { Highlight?: unknown }).Highlight === 'function';
+
+    if (isInsideEditable || state.isEditableContext) {
+      if (!hasCssHighlights) return false;
+      cssHighlightRanges.set(clause.id, range);
+      syncCssHighlights();
+      return true;
+    }
 
     const mark = document.createElement('mark');
     mark.setAttribute('data-legalease-id', clause.id);
@@ -568,13 +657,12 @@ function runLocalScan(shadow: ShadowRoot, sourceText?: string): void {
     saveReportHistory(analysis, totalMasked);
 
     clearInlineHighlights();
-    if (!state.isEditableContext) {
-      injectInlineMarkStyles();
-      for (const clause of analysis.clauses.slice(0, 20)) {
-        highlightClauseInDom(clause, (clauseId) => {
-          state.isOpen = true;
-          state.expandedClauseId = clauseId;
-          render(shadow);
+    injectInlineMarkStyles();
+    for (const clause of analysis.clauses.slice(0, 20)) {
+      highlightClauseInDom(clause, (clauseId) => {
+        state.isOpen = true;
+        state.expandedClauseId = clauseId;
+        render(shadow);
         if (state.settings.privateProfileEnabled && !companionState.isActive) {
           const sel = window.getSelection();
           if (!sel || sel.toString().trim().length === 0) {
@@ -587,10 +675,9 @@ function runLocalScan(shadow: ShadowRoot, sourceText?: string): void {
             }
           }
         }
-          const target = shadow.querySelector(`[data-card-id="${clauseId}"]`);
-          target?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
-        });
-      }
+        const target = shadow.querySelector(`[data-card-id="${clauseId}"]`);
+        target?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+      });
     }
   } catch (err) {
     state.error = err instanceof Error ? err.message : 'Local scan failed.';
@@ -939,6 +1026,51 @@ function getShadowStyles(): string {
 }
 .le-btn-scan:hover {
   background: #083D2D;
+}
+.le-editable-bar {
+  display: flex;
+  justify-content: flex-end;
+  padding: 6px 12px 0;
+}
+.le-btn-accept-all,
+.le-btn-apply {
+  background: #0B4F3A;
+  color: #FFFFFF;
+  border: none;
+  border-radius: 8px;
+  padding: 6px 12px;
+  font-size: 0.85em;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  transition: background 0.15s ease;
+}
+.le-btn-accept-all:hover,
+.le-btn-apply:hover {
+  background: #083D2D;
+}
+.le-btn-dismiss {
+  background: #FAF9F6;
+  color: #374151;
+  border: 1px solid #E4E2DC;
+  border-radius: 8px;
+  padding: 6px 12px;
+  font-size: 0.85em;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+.le-btn-dismiss:hover {
+  background: #E9F3EE;
+  color: #0B4F3A;
+  border-color: #B9D8CA;
 }
 .le-btn-close,
 .le-btn-history,
@@ -1373,9 +1505,12 @@ function getShadowStyles(): string {
 }
 .le-draft-actions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: flex-end;
-  gap: 8px;
+  gap: 6px;
+  max-width: 100%;
+  box-sizing: border-box;
 }
 .le-draft-recreate {
   background: #F4F3EF;
@@ -2224,7 +2359,7 @@ function render(shadow: ShadowRoot): void {
         </div>
         <div class="le-meta-pills">
           <span class="le-pill">${flagCount} flags</span>
-          <span class="le-pill">${state.redactedCount} ${state.redactedCount === 1 ? 'private detail' : 'private details'} hidden</span>
+          ${state.redactedCount > 0 ? `<span class="le-pill">${state.redactedCount} ${state.redactedCount === 1 ? 'private detail' : 'private details'} hidden</span>` : ''}
           ${state.settings.privateProfileEnabled && hasFillablePageForms() ? '<button class="le-pill le-btn-fill-form" type="button" title="Auto-fill visible form fields locally" style="cursor:pointer;">Fill Form</button>' : ''}
         </div>
       </div>
@@ -2320,11 +2455,15 @@ function render(shadow: ShadowRoot): void {
   shadow.querySelector('.le-btn-open-site')?.addEventListener('click', () => {
     const url = state.selectedReportHistory?.url;
     if (!url) return;
-    const rt = chrome.runtime as unknown as { sendMessage?: (msg: unknown) => Promise<unknown> };
-    if (rt?.sendMessage) {
-      rt.sendMessage({ type: 'LEGALEASE_OPEN_OR_FOCUS_TAB', url }).catch(() => {
+    const rt = chrome.runtime as unknown as { id?: string; sendMessage?: (msg: unknown) => Promise<unknown> };
+    if (rt?.id && rt.sendMessage) {
+      try {
+        rt.sendMessage({ type: 'LEGALEASE_OPEN_OR_FOCUS_TAB', url }).catch(() => {
+          window.open(url, '_blank', 'noopener,noreferrer');
+        });
+      } catch {
         window.open(url, '_blank', 'noopener,noreferrer');
-      });
+      }
     } else {
       window.open(url, '_blank', 'noopener,noreferrer');
     }
@@ -2355,15 +2494,19 @@ function render(shadow: ShadowRoot): void {
     } catch {
       // Ignore storage errors
     }
-    const rt = chrome.runtime as unknown as { sendMessage?: (msg: unknown) => Promise<unknown> };
-    if (rt?.sendMessage) {
-      rt.sendMessage({
-        type: 'LEGALEASE_OPEN_OR_FOCUS_TAB',
-        url: item.url,
-        resumeCompanion: true,
-      }).catch(() => {
+    const rt = chrome.runtime as unknown as { id?: string; sendMessage?: (msg: unknown) => Promise<unknown> };
+    if (rt?.id && rt.sendMessage) {
+      try {
+        rt.sendMessage({
+          type: 'LEGALEASE_OPEN_OR_FOCUS_TAB',
+          url: item.url,
+          resumeCompanion: true,
+        }).catch(() => {
+          window.open(item.url, '_blank', 'noopener,noreferrer');
+        });
+      } catch {
         window.open(item.url, '_blank', 'noopener,noreferrer');
-      });
+      }
     } else {
       window.open(item.url, '_blank', 'noopener,noreferrer');
     }
@@ -2571,6 +2714,10 @@ function render(shadow: ShadowRoot): void {
           void (mark as HTMLElement).offsetWidth;
           mark.classList.add('le-mark-pulse');
           window.setTimeout(() => mark.classList.remove('le-mark-pulse'), 1400);
+        } else {
+          const cssRange = cssHighlightRanges.get(nextId);
+          const targetEl = cssRange?.startContainer.parentElement;
+          targetEl?.scrollIntoView({ behavior: 'smooth', block: 'center' });
         }
       }
     });
@@ -2710,12 +2857,33 @@ function getLocalTemplateDraft(prompt: string, previousDraft?: string): string {
   return 'Standard Commercial Terms. Each party shall perform its obligations in good faith, comply with all applicable laws and regulations, and provide written notice of any material breach with a thirty (30) day cure period prior to termination.';
 }
 
+function buildPrivateProfileContext(profile: PrivateProfile): string {
+  const formattedDate = formatDateWithPreference(new Date(), profile.dateFormat ?? 'DD MMM YYYY');
+  const lines = [
+    profile.fullName ? `Full Name: ${profile.fullName}` : '',
+    profile.email ? `Email: ${profile.email}` : '',
+    profile.phone ? `Phone: ${profile.phone}` : '',
+    profile.company ? `Company: ${profile.company}` : '',
+    profile.role ? `Title: ${profile.role}` : '',
+    profile.address ? `Address: ${profile.address}` : '',
+    `Date: ${formattedDate}`,
+  ].filter(Boolean);
+  return lines.join('\n');
+}
+
 async function generateLegalDraft(prompt: string, previousDraft?: string): Promise<string> {
   const mode = state.settings.policyMode;
   const systemInstruction = 'You are LegalEase, a concise commercial contract drafting assistant. Return only the ready-to-insert legal clause text with no preamble or markdown fences.';
+  const wantsProfileDetails =
+    state.settings.privateProfileEnabled &&
+    /\b(fill|my details|private profile|profile|name|email|phone|company|title|role|address|date|sign)\b/i.test(prompt);
+  const profileContext = wantsProfileDetails ? buildPrivateProfileContext(state.privateProfile) : '';
+  const effectivePrompt = profileContext
+    ? `${prompt}\n\nUse these saved Private Profile details where applicable:\n${profileContext}`
+    : prompt;
   const fullPrompt = previousDraft
-    ? `Refine the following contract clause based on this instruction: "${prompt}".\n\nCurrent draft:\n${previousDraft}`
-    : `Draft a clear, balanced contract clause for: "${prompt}".`;
+    ? `Refine the following contract clause based on this instruction: "${effectivePrompt}".\n\nCurrent draft:\n${previousDraft}`
+    : `Draft a clear, balanced contract clause for: "${effectivePrompt}".`;
 
   const tryOnDevice = async (): Promise<string | null> => {
     try {
@@ -2750,11 +2918,16 @@ async function generateLegalDraft(prompt: string, previousDraft?: string): Promi
 
     try {
       const runtime = chrome.runtime as unknown as {
-        sendMessage: (msg: unknown) => Promise<{ ok?: boolean; text?: string; error?: string } | undefined>;
+        id?: string;
+        sendMessage?: (msg: unknown) => Promise<{ ok?: boolean; text?: string; error?: string } | undefined>;
       };
+      if (!runtime?.id || !runtime.sendMessage) {
+        cloudError = 'Extension was updated — please refresh this tab to reconnect LegalEase.';
+        return null;
+      }
       const response = await runtime.sendMessage({
         type: 'LEGALEASE_CLOUD_DRAFT',
-        prompt,
+        prompt: effectivePrompt,
         previousDraft,
         apiKey: EXTENSION_API_KEY,
       });
@@ -2765,7 +2938,10 @@ async function generateLegalDraft(prompt: string, previousDraft?: string): Promi
         cloudError = response.error;
       }
     } catch (err) {
-      cloudError = err instanceof Error ? err.message : String(err);
+      const msg = err instanceof Error ? err.message : String(err);
+      cloudError = msg.includes('Extension context invalidated')
+        ? 'Extension was updated — please refresh this tab to reconnect LegalEase.'
+        : msg;
       return null;
     }
     return null;
@@ -2790,54 +2966,109 @@ async function generateLegalDraft(prompt: string, previousDraft?: string): Promi
   return (await tryCloud()) ?? fallbackOfflineOrThrow();
 }
 
-function insertDraftIntoTarget(el: HTMLElement, text: string): void {
-  if (el instanceof HTMLTextAreaElement) {
-    const start = el.selectionStart ?? el.value.length;
-    const end = el.selectionEnd ?? el.value.length;
-    const before = el.value.slice(0, start);
-    const after = el.value.slice(end);
-    const spacer =
-      before.length > 0 && !before.endsWith('\n')
-        ? '\n\n'
-        : before.endsWith('\n') && !before.endsWith('\n\n')
-          ? '\n'
-          : '';
-    el.value = `${before}${spacer}${text}${after}`;
-    const nextPos = before.length + spacer.length + text.length;
-    el.setSelectionRange(nextPos, nextPos);
-    el.dispatchEvent(new Event('input', { bubbles: true }));
-    el.focus();
-    return;
+function captureEditorSelection(el: HTMLElement | null): void {
+  if (!el || !el.isConnected) return;
+  lastFocusedEditor = el;
+  if (el.isContentEditable) {
+    const sel = window.getSelection();
+    if (sel && sel.rangeCount > 0 && el.contains(sel.anchorNode)) {
+      lastFocusedRange = sel.getRangeAt(0).cloneRange();
+    }
   }
+}
 
-  el.focus();
-  const sel = window.getSelection();
-  if (sel && sel.rangeCount > 0 && el.contains(sel.anchorNode)) {
-    const range = sel.getRangeAt(0);
+function insertDraftIntoTarget(el: HTMLElement, text: string): boolean {
+  if (!el.isConnected) return false;
+  try {
+    if (el instanceof HTMLTextAreaElement || el instanceof HTMLInputElement) {
+      const start = el.selectionStart ?? el.value.length;
+      const end = el.selectionEnd ?? el.value.length;
+      const before = el.value.slice(0, start);
+      const after = el.value.slice(end);
+      const spacer =
+        before.length > 0 && !before.endsWith('\n')
+          ? '\n\n'
+          : before.endsWith('\n') && !before.endsWith('\n\n')
+            ? '\n'
+            : '';
+      el.value = `${before}${spacer}${text}${after}`;
+      const nextPos = before.length + spacer.length + text.length;
+      el.setSelectionRange(nextPos, nextPos);
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+      el.focus();
+      return true;
+    }
+
+    el.focus();
+    const sel = window.getSelection();
+    if (sel && lastFocusedRange && el.contains(lastFocusedRange.startContainer)) {
+      sel.removeAllRanges();
+      sel.addRange(lastFocusedRange);
+    }
+
     let insertText = text;
-    if (range.collapsed) {
-      const preRange = document.createRange();
-      preRange.selectNodeContents(el);
-      preRange.setEnd(range.startContainer, range.startOffset);
-      const preText = preRange.toString();
-      if (preText.length > 0 && !preText.endsWith('\n')) {
-        insertText = `\n\n${text}`;
-      } else if (preText.endsWith('\n') && !preText.endsWith('\n\n')) {
-        insertText = `\n${text}`;
+    if (sel && sel.rangeCount > 0 && el.contains(sel.anchorNode)) {
+      const range = sel.getRangeAt(0);
+      if (range.collapsed) {
+        const preRange = document.createRange();
+        preRange.selectNodeContents(el);
+        preRange.setEnd(range.startContainer, range.startOffset);
+        const preText = preRange.toString();
+        if (preText.length > 0 && !preText.endsWith('\n')) {
+          insertText = `\n\n${text}`;
+        } else if (preText.endsWith('\n') && !preText.endsWith('\n\n')) {
+          insertText = `\n${text}`;
+        }
       }
     }
-    range.deleteContents();
-    const node = document.createTextNode(insertText);
-    range.insertNode(node);
-    range.setStartAfter(node);
-    range.collapse(true);
-    sel.removeAllRanges();
-    sel.addRange(range);
-  } else {
-    const current = el.innerText;
-    el.innerText = current.trim().length > 0 ? `${current.replace(/\s+$/, '')}\n\n${text}` : text;
+
+    const beforeLen = (el.innerText || '').length;
+
+    try {
+      const dt = new DataTransfer();
+      dt.setData('text/plain', insertText);
+      const pasteEvent = new ClipboardEvent('paste', {
+        bubbles: true,
+        cancelable: true,
+        clipboardData: dt
+      });
+      el.dispatchEvent(pasteEvent);
+      if ((el.innerText || '').length > beforeLen) {
+        return true;
+      }
+    } catch {
+      // ClipboardEvent constructor may be restricted
+    }
+
+    if (typeof document.execCommand === 'function') {
+      document.execCommand('insertText', false, insertText);
+      if ((el.innerText || '').length > beforeLen) {
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+        return true;
+      }
+    }
+
+    try {
+      const beforeInputEvent = new InputEvent('beforeinput', {
+        bubbles: true,
+        cancelable: true,
+        inputType: 'insertText',
+        data: insertText
+      });
+      el.dispatchEvent(beforeInputEvent);
+      if ((el.innerText || '').length > beforeLen) {
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+        return true;
+      }
+    } catch {
+      // InputEvent may be restricted in some contexts
+    }
+
+    navigator.clipboard?.writeText(insertText).catch(() => {});
+    return false;
+  } catch {
+    return false;
   }
-  el.dispatchEvent(new Event('input', { bubbles: true }));
 }
 
 const companionExplanationCache = new Map<string, string>();
@@ -2912,35 +3143,13 @@ async function verifyOrSetupProfileLock(): Promise<boolean> {
     const stored = await chrome.storage?.local?.get(['legalease_profile_lock']);
     const lock = stored?.legalease_profile_lock as { pinHash?: string; credentialId?: string } | undefined;
 
-    if (lock?.pinHash || lock?.credentialId) {
-      if (lock.credentialId && window.PublicKeyCredential && navigator.credentials?.get) {
-        try {
-          const rawId = Uint8Array.from(atob(lock.credentialId), (c) => c.charCodeAt(0));
-          const assertion = await navigator.credentials.get({
-            publicKey: {
-              challenge: crypto.getRandomValues(new Uint8Array(32)),
-              allowCredentials: [{ id: rawId, type: 'public-key' }],
-              userVerification: 'preferred',
-              timeout: 60000,
-            },
-          });
-          if (assertion) {
-            isProfileUnlocked = true;
-            return true;
-          }
-        } catch {
-          // Fall through to PIN prompt
-        }
-      }
-      if (lock.pinHash) {
-        const entered = window.prompt('Enter your Private Profile PIN / Password to unlock:');
-        if (!entered) return false;
-        const enteredHash = await hashPin(entered);
-        if (enteredHash === lock.pinHash) {
-          isProfileUnlocked = true;
-          return true;
-        }
-        return false;
+    if (lock?.pinHash) {
+      const entered = window.prompt('Enter your Private Profile PIN / Password to unlock:');
+      if (!entered) return false;
+      const enteredHash = await hashPin(entered);
+      if (enteredHash === lock.pinHash) {
+        isProfileUnlocked = true;
+        return true;
       }
       return false;
     }
@@ -2948,36 +3157,7 @@ async function verifyOrSetupProfileLock(): Promise<boolean> {
     const newPin = window.prompt('Set a PIN or Password to lock your Private Profile:');
     if (!newPin || !newPin.trim()) return false;
     const pinHash = await hashPin(newPin.trim());
-    let credentialId: string | undefined;
-
-    if (window.PublicKeyCredential && navigator.credentials?.create) {
-      const usePasskey = window.confirm('Also enable Device Passkey / Biometrics for quick unlock?');
-      if (usePasskey) {
-        try {
-          const cred = (await navigator.credentials.create({
-            publicKey: {
-              challenge: crypto.getRandomValues(new Uint8Array(32)),
-              rp: { name: 'LegalEase Private Profile' },
-              user: {
-                id: crypto.getRandomValues(new Uint8Array(16)),
-                name: 'legalease-user',
-                displayName: 'LegalEase User',
-              },
-              pubKeyCredParams: [{ alg: -7, type: 'public-key' }, { alg: -257, type: 'public-key' }],
-              authenticatorSelection: { authenticatorAttachment: 'platform', userVerification: 'preferred' },
-              timeout: 60000,
-            },
-          })) as PublicKeyCredential | null;
-          if (cred?.rawId) {
-            credentialId = btoa(String.fromCharCode(...new Uint8Array(cred.rawId)));
-          }
-        } catch {
-          // Passkey registration optional; PIN still saved
-        }
-      }
-    }
-
-    const nextLock = credentialId ? { pinHash, credentialId } : { pinHash };
+    const nextLock = { pinHash };
     await chrome.storage?.local?.set({
       legalease_profile_lock: nextLock,
     });
@@ -3027,16 +3207,29 @@ function formatCompanionText(text: string): string {
 
 async function explainSelection(selectedText: string, followUpQuestion?: string): Promise<string> {
   const runtime = chrome.runtime as unknown as {
-    sendMessage: (msg: unknown) => Promise<{ ok?: boolean; text?: string; error?: string } | undefined>;
+    id?: string;
+    sendMessage?: (msg: unknown) => Promise<{ ok?: boolean; text?: string; error?: string } | undefined>;
   };
+  if (!runtime?.id || !runtime.sendMessage) {
+    throw new Error('Extension was updated — please refresh this tab to reconnect LegalEase.');
+  }
   const documentContext = (document.body?.innerText || '').trim().slice(0, 45000);
-  const response = await runtime.sendMessage({
-    type: 'LEGALEASE_COMPANION_EXPLAIN',
-    selectedText,
-    documentContext,
-    followUpQuestion,
-    apiKey: EXTENSION_API_KEY,
-  });
+  let response: { ok?: boolean; text?: string; error?: string } | undefined;
+  try {
+    response = await runtime.sendMessage({
+      type: 'LEGALEASE_COMPANION_EXPLAIN',
+      selectedText,
+      documentContext,
+      followUpQuestion,
+      apiKey: EXTENSION_API_KEY,
+    });
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    if (msg.includes('Extension context invalidated')) {
+      throw new Error('Extension was updated — please refresh this tab to reconnect LegalEase.');
+    }
+    throw err;
+  }
   if (response?.ok && response.text) {
     return response.text;
   }
@@ -3195,7 +3388,14 @@ function renderDraftLayer(shadow: ShadowRoot): void {
       updateDraftPositions(shadow);
     attachStrictScrollLock(layer.querySelector<HTMLElement>('.le-companion-body'));
       layer.querySelector<HTMLButtonElement>('.le-companion-pill')?.addEventListener('click', () => {
-        if (!companionState.isEditable && companionState.savedRange) {
+        if (companionState.isEditable) {
+          companionState.isOpen = true;
+          companionState.isExplaining = false;
+          companionState.error = null;
+          renderDraftLayer(shadow);
+          return;
+        }
+        if (companionState.savedRange) {
           highlightCompanionRange(companionState.savedRange);
         }
         const cached = companionExplanationCache.get(companionState.selectedText);
@@ -3259,15 +3459,20 @@ function renderDraftLayer(shadow: ShadowRoot): void {
         </div>`
       : '';
 
+    const hasCompanionDraft =
+      Boolean(companionState.draftText.trim()) && !isDraftClarifyingQuestion(companionState.draftText);
     const canFillCompanion =
+      hasCompanionDraft &&
       state.settings.privateProfileEnabled &&
-      (companionState.isEditable || hasContractPlaceholders(companionState.draftText || companionState.selectedText));
+      (companionState.isEditable || hasContractPlaceholders(companionState.draftText));
 
     const replaceActionHtml =
-      !companionState.isRewriting && (companionState.draftText || canFillCompanion)
+      !companionState.isExplaining && !companionState.isRewriting && hasCompanionDraft
         ? `<div class="le-draft-actions">
             ${canFillCompanion ? '<button class="le-draft-recreate le-companion-fill-details" type="button">Fill My Details</button>' : ''}
-            ${companionState.isEditable && companionState.draftText ? '<button class="le-draft-insert le-companion-replace" type="button">Replace Selection</button>' : ''}
+            <button class="le-draft-recreate le-companion-redraft-btn" type="button">↻ Redraft</button>
+            <button class="le-draft-recreate le-companion-copy" type="button">Copy</button>
+            ${companionState.isEditable ? '<button class="le-draft-insert le-companion-replace" type="button">Insert</button>' : ''}
           </div>`
         : '';
 
@@ -3278,12 +3483,19 @@ function renderDraftLayer(shadow: ShadowRoot): void {
         : 'How should I rewrite this?'
       : 'Ask a follow-up question...';
 
+    const modeSwitchHtml = companionState.isEditable
+      ? '<button class="le-draft-recreate le-companion-explain-btn" type="button" style="padding:2px 8px;font-size:11px;">Explain</button>'
+      : '<button class="le-draft-recreate le-companion-redraft-btn" type="button" style="padding:2px 8px;font-size:11px;">Redraft</button>';
+
     layer.innerHTML = `
       <div class="le-draft-shell expanded">
         <div class="le-draft-bar le-companion-bar has-preview" role="dialog" aria-label="LegalEase Companion">
-          <div style="display:flex;align-items:center;justify-content:space-between;font-weight:600;font-size:12px;color:#0B4F3A;">
+          <div style="display:flex;align-items:center;justify-content:space-between;font-weight:600;font-size:12px;color:#0B4F3A;gap:8px;">
             <span>LegalEase Companion</span>
-            <button class="le-companion-close" type="button" aria-label="Close Companion" style="border:none;background:transparent;cursor:pointer;font-size:14px;color:#4B5563;">✕</button>
+            <div style="display:flex;align-items:center;gap:6px;">
+              ${modeSwitchHtml}
+              <button class="le-companion-close" type="button" aria-label="Close Companion" style="border:none;background:transparent;cursor:pointer;font-size:14px;color:#4B5563;">✕</button>
+            </div>
           </div>
           <div class="le-companion-body">
             ${explanationHtml}
@@ -3313,6 +3525,7 @@ function renderDraftLayer(shadow: ShadowRoot): void {
       companionState.error = null;
       if (companionState.isEditable) {
         companionState.isRewriting = true;
+        companionState.explanation = '';
         renderDraftLayer(shadow);
         try {
           const baseText = companionState.draftText || companionState.selectedText;
@@ -3332,6 +3545,7 @@ function renderDraftLayer(shadow: ShadowRoot): void {
         }
       } else {
         companionState.isExplaining = true;
+        companionState.explanation = '';
         companionState.draftText = '';
         renderDraftLayer(shadow);
         try {
@@ -3395,6 +3609,70 @@ function renderDraftLayer(shadow: ShadowRoot): void {
         void runCompanionPrompt(val);
       });
     });
+    layer.querySelector<HTMLButtonElement>('.le-companion-explain-btn')?.addEventListener('click', () => {
+      if (companionState.isExplaining || companionState.isRewriting) return;
+      const targetText = companionState.draftText || companionState.selectedText;
+      if (!targetText) return;
+      companionState.isExplaining = true;
+      companionState.error = null;
+      renderDraftLayer(shadow);
+      void explainSelection(targetText)
+        .then((res) => {
+          companionExplanationCache.set(targetText, res);
+          companionState.explanation = res;
+          companionState.messages = [
+            ...companionState.messages,
+            { role: 'assistant', text: res }
+          ];
+          saveCompanionHistory();
+        })
+        .catch((err: unknown) => {
+          companionState.error = err instanceof Error ? err.message : 'Unable to explain selection.';
+        })
+        .finally(() => {
+          companionState.isExplaining = false;
+          renderDraftLayer(shadow);
+        });
+    });
+    layer.querySelectorAll<HTMLButtonElement>('.le-companion-redraft-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        if (companionState.isExplaining || companionState.isRewriting) return;
+        const baseText = companionState.draftText || companionState.selectedText;
+        if (!baseText) return;
+        companionState.isRewriting = true;
+        companionState.explanation = '';
+        companionState.error = null;
+        renderDraftLayer(shadow);
+        void generateLegalDraft('Redraft this clause clearly and fairly.', baseText)
+          .then((res) => {
+            companionState.draftText = res;
+            companionState.messages = [
+              ...companionState.messages,
+              { role: 'assistant', text: res }
+            ];
+            saveCompanionHistory();
+          })
+          .catch((err: unknown) => {
+            companionState.error = err instanceof Error ? err.message : 'Unable to redraft selection.';
+          })
+          .finally(() => {
+            companionState.isRewriting = false;
+            renderDraftLayer(shadow);
+          });
+      });
+    });
+    layer.querySelector<HTMLButtonElement>('.le-companion-copy')?.addEventListener('click', (e) => {
+      const textToCopy = companionState.draftText || companionState.explanation;
+      if (!textToCopy) return;
+      const btn = e.currentTarget as HTMLButtonElement;
+      void navigator.clipboard.writeText(textToCopy).then(() => {
+        const original = btn.textContent;
+        btn.textContent = '✓ Copied';
+        window.setTimeout(() => {
+          btn.textContent = original;
+        }, 1200);
+      });
+    });
     layer.querySelector<HTMLButtonElement>('.le-companion-fill-details')?.addEventListener('click', async () => {
       if (!(await authenticateProfileOneShot(shadow))) return;
       const source = companionState.draftText || companionState.selectedText;
@@ -3404,8 +3682,9 @@ function renderDraftLayer(shadow: ShadowRoot): void {
       }
     });
     layer.querySelector<HTMLButtonElement>('.le-companion-replace')?.addEventListener('click', () => {
-      if (companionState.draftText) {
-        replaceSelectionInTarget(companionState.draftText);
+      const textToInsert = companionState.draftText || companionState.explanation;
+      if (textToInsert) {
+        replaceSelectionInTarget(textToInsert);
       }
       clearCompanionHighlight();
       companionState.isActive = false;
@@ -3465,6 +3744,7 @@ function renderDraftLayer(shadow: ShadowRoot): void {
     !draftState.isGenerating && draftState.draftText && !isClarifying
       ? `<div class="le-draft-actions">
           ${state.settings.privateProfileEnabled && hasContractPlaceholders(draftState.draftText) ? '<button class="le-draft-recreate le-draft-fill-details" type="button">Fill My Details</button>' : ''}
+          <button class="le-draft-recreate le-draft-explain" type="button">Explain</button>
           <button class="le-draft-recreate" type="button">↻ Redraft</button>
           <button class="le-draft-insert" type="button">Insert</button>
         </div>`
@@ -3563,6 +3843,7 @@ function renderDraftLayer(shadow: ShadowRoot): void {
         renderDraftLayer(shadow);
         return;
       }
+      captureEditorSelection(draftState.targetEl);
       draftState.isBarOpen = true;
       renderDraftLayer(shadow);
       layer.querySelector<HTMLTextAreaElement>('.le-draft-input')?.focus();
@@ -3657,6 +3938,35 @@ function renderDraftLayer(shadow: ShadowRoot): void {
     }
   });
 
+  layer.querySelector<HTMLButtonElement>('.le-draft-explain')?.addEventListener('click', () => {
+    const textToExplain = draftState.draftText.trim();
+    if (!textToExplain) return;
+    draftState.isBarOpen = false;
+    companionState.isActive = true;
+    companionState.isOpen = true;
+    companionState.isEditable = false;
+    companionState.selectedText = textToExplain;
+    companionState.draftText = '';
+    companionState.explanation = '';
+    companionState.error = null;
+    companionState.isExplaining = true;
+    renderDraftLayer(shadow);
+    void explainSelection(textToExplain)
+      .then((res) => {
+        companionExplanationCache.set(textToExplain, res);
+        companionState.explanation = res;
+        companionState.messages = [{ role: 'assistant', text: res }];
+        saveCompanionHistory();
+      })
+      .catch((err: unknown) => {
+        companionState.error = err instanceof Error ? err.message : 'Unable to explain draft.';
+      })
+      .finally(() => {
+        companionState.isExplaining = false;
+        renderDraftLayer(shadow);
+      });
+  });
+
   layer.querySelectorAll<HTMLButtonElement>('.le-draft-copy').forEach((btn) => {
     btn.addEventListener('click', () => {
       if (!draftState.draftText) return;
@@ -3675,12 +3985,24 @@ function renderDraftLayer(shadow: ShadowRoot): void {
   });
 
   layer.querySelector<HTMLButtonElement>('.le-draft-insert')?.addEventListener('click', () => {
-    if (draftState.targetEl && draftState.draftText) {
-      insertDraftIntoTarget(draftState.targetEl, draftState.draftText);
+    const target =
+      (draftState.targetEl?.isConnected ? draftState.targetEl : null) ??
+      (lastFocusedEditor?.isConnected ? lastFocusedEditor : null);
+    if (!target || !draftState.draftText) {
+      draftState.error = 'No active editor found. Focus the editor or click Copy to paste manually.';
+      renderDraftLayer(shadow);
+      return;
+    }
+    const inserted = insertDraftIntoTarget(target, draftState.draftText);
+    if (!inserted) {
+      draftState.error = 'Notion blocked direct insert — draft copied to clipboard! Click in Notion and press Ctrl+V.';
+      renderDraftLayer(shadow);
+      return;
     }
     draftState.isBarOpen = false;
     draftState.draftText = '';
     draftState.prompt = '';
+    draftState.error = null;
     renderDraftLayer(shadow);
   });
 
@@ -3827,11 +4149,19 @@ function init(): void {
   document.documentElement.appendChild(host);
 
   const shadow = host.attachShadow({ mode: 'open' });
+  const isolatedEvents = ['keydown', 'keyup', 'keypress', 'paste', 'copy', 'cut', 'beforeinput', 'input'] as const;
+  for (const eventName of isolatedEvents) {
+    host.addEventListener(eventName, (e: Event) => {
+      e.stopPropagation();
+    });
+  }
   render(shadow);
 
   document.addEventListener('focusin', (e: FocusEvent) => {
+    if (e.target === host || (e.target instanceof Node && host.contains(e.target))) return;
     const el = getEditableElement(e.target);
     if (!el) return;
+    captureEditorSelection(el);
     draftState.targetEl = el;
     draftState.pillVisible = true;
     renderDraftLayer(shadow);
